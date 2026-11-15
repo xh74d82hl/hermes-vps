@@ -21,10 +21,11 @@ cat <<EOF
 Hermes installed for $AGENT_USER. Now configure it interactively:
 
   sudo -iu $AGENT_USER env XDG_RUNTIME_DIR=/run/user/$AGENT_UID bash -l
-  hermes setup                 # provider: opencode-go (OPENCODE_GO_API_KEY), Telegram bot token
+  hermes setup                 # provider + model, Telegram bot token
+  hermes auth add opencode-go --type api-key   # hidden prompt; key goes to auth.json
   hermes gateway install       # creates its own systemd user service
   systemctl --user status hermes-gateway   # service name may differ; check 'hermes gateway --help'
 
-Secrets live in ~$AGENT_USER/.hermes/.env (chmod 600). Never paste them into chat or git.
+Secrets live in ~$AGENT_USER/.hermes/.env and auth.json (chmod 600). Never paste them into chat or git.
 Recommended default model for cheap routine work: DeepSeek V4.1 Flash.
 EOF

@@ -64,7 +64,8 @@ non-interactively **as the agent user**. Then switch to that user and finish con
 
 ```bash
 sudo -iu <AGENT_USER> env XDG_RUNTIME_DIR=/run/user/$(id -u <AGENT_USER>) bash -l
-hermes setup              # provider + API key + model
+hermes setup              # provider + model
+hermes auth add <provider> --type api-key   # hidden prompt, e.g. opencode-go
 hermes gateway install    # creates the systemd USER service
 systemctl --user status hermes-gateway
 ```
@@ -72,10 +73,11 @@ systemctl --user status hermes-gateway
 Check that it comes back after a reboot (`sudo reboot`, then `systemctl --user status
 hermes-gateway` again — linger was enabled in step 1).
 
-Secrets end up in `~/.hermes/.env` (`0600`). Keep it that way:
+Provider keys live in `~/.hermes/auth.json` (managed by `hermes auth`), other secrets in
+`~/.hermes/.env`; both `0600`. Keep them that way:
 
 ```bash
-ls -l ~/.hermes/.env          # -rw------- 
+ls -l ~/.hermes/.env ~/.hermes/auth.json   # -rw------- 
 ```
 
 ---
@@ -101,6 +103,10 @@ Notes that cost us time:
   every edit.
 - A free model is fine for chat but noticeably weaker at multi-step tool use; keep a stronger
   one as primary and the free one as fallback (or vice versa).
+- An `opencode-go` key is a credential, not an env var: add it with
+  `hermes auth add opencode-go --type api-key`, which stores it in `~/.hermes/auth.json`.
+  Do not put it back into `.env`; the pool reads it from `auth.json` and `hermes auth list`
+  shows its health.
 - Test a model without touching the gateway:
 
 ```bash

@@ -17,8 +17,8 @@ holds the install and operations scripts; the agent's data lives outside it, on 
 1. **Ask before**: pushing, deleting or rewriting data, touching secrets, restarting services
    that carry a conversation.
 2. **Secrets never travel**: not in chat, not in the repo. They live in
-   `/home/hermes/.hermes/.env`, `/etc/hermes-backup.env`, `/etc/hermes-alert.env`,
-   `~/.hermes/enablebanking/`, and the Google JSON tokens.
+   `/home/hermes/.hermes/.env`, `/home/hermes/.hermes/auth.json`, `/etc/hermes-backup.env`,
+   `/etc/hermes-alert.env`, `~/.hermes/enablebanking/`, and the Google JSON tokens.
 3. **Backup before data changes**: `cp -p finance.db finance.db.pre-<what>-<date>` and keep it
    `0600`.
 4. **Never invent**: a category without evidence, a number without a query, a "quadra" when it
@@ -46,7 +46,8 @@ ssh agent "sudo -n chown "$USER:$USER" /opt/hermes-vps/<path>"
 | Path | What |
 |---|---|
 | `~/.hermes/config.yaml` | model chain, display, cron |
-| `~/.hermes/.env` | 16 keys: Telegram, Groq, opencode-go, Tavily… |
+| `~/.hermes/.env` | API keys: Telegram, Groq, Tavily… |
+| `~/.hermes/auth.json` | provider credentials from `hermes auth`, incl. opencode-go (`0600`) |
 | `~/.hermes/google_token.json` | Google OAuth (not env) |
 | `~/.hermes/skills/productivity/{finance,intake,reminders,voice-brief}` | local skills |
 | `~/.hermes/scripts/` | `finance-ledger.py`, `hermes-remind.py`, `brief-*.sh` |
