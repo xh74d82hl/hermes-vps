@@ -82,6 +82,7 @@ _WEEKDAYS_IT = ("Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom")
 
 def human_when(at: datetime) -> str:
     """A time the user can read at a glance: Oggi/Domani, else 'Mer 28/10 09:00'."""
+    at = at.astimezone()  # print in the machine zone even if --at carried another offset
     today = now().date()
     if at.date() == today:
         return f"Oggi {at:%H:%M}"
@@ -90,6 +91,21 @@ def human_when(at: datetime) -> str:
     day = _WEEKDAYS_IT[at.weekday()]
     year = "" if at.year == today.year else f"/{at:%Y}"
     return f"{day} {at:%d/%m}{year} {at:%H:%M}"
+
+
+_MIRROR_IT = {"calendar": "Google Calendar", "task": "Google Tasks"}
+
+
+def human_warning(warning: str) -> str:
+    """One clean line for a refused mirror. The raw exception stays in --json."""
+    kind, _, detail = warning.partition(": ")
+    mirror = _MIRROR_IT.get(kind.strip(), kind.strip() or "copia")
+    low = detail.lower()
+    why = " (login Google scaduto)" if any(
+        s in low for s in ("invalid_grant", "expired", "401", "token", "credential", "unauthorized")
+    ) else ""
+    return (f"Attenzione: copia {mirror} non creata{why}. "
+            f"Il promemoria suona comunque su Telegram.")
 
 
 def parse_instant(value: str) -> datetime:
@@ -389,10 +405,9 @@ def cmd_new(args) -> None:
         return
     print(f"{human_when(at)} — {args.text}")
     for warning in out["warnings"]:
-        reason = warning.splitlines()[0][:120]
-        print(f"Attenzione: {reason} — il promemoria suona comunque su Telegram")
+        print(human_warning(warning))
     if "error" in out:
-        print(f"Errore: {out['error']} — il promemoria non è programmato")
+        print("Errore: il promemoria non è programmato (rilancia con --json per il dettaglio)")
 
 
 def cmd_fire(args) -> None:
@@ -452,7 +467,8 @@ def cmd_done(args) -> None:
     drop_wrapper(row["id"])
     conn.execute("UPDATE reminders SET status='done' WHERE id=?", (row["id"],))
     conn.commit()
-    print(f"{row['id']} → done ({', '.join(notes) or 'niente da fare'})")
+    task_note = " (Google Tasks non aggiornato)" if any(n.startswith("task:") for n in notes) else ""
+    print(f"fatto: {row['text']}{task_note}")
 
 
 def cmd_snooze(args) -> None:
@@ -464,7 +480,7 @@ def cmd_snooze(args) -> None:
     conn.execute("UPDATE reminders SET at=?, job_id=?, status='pending', fired_at=NULL WHERE id=?",
                  (at.isoformat(), job, row["id"]))
     conn.commit()
-    print(f"{row['id']} → snooze {at.strftime('%Y-%m-%d %H:%M')}")
+    print(f"posticipato a {human_when(at)}: {row['text']}")
 
 
 def cmd_rm(args) -> None:
@@ -479,7 +495,7 @@ def cmd_rm(args) -> None:
     drop_wrapper(row["id"])
     conn.execute("UPDATE reminders SET status='cancelled' WHERE id=?", (row["id"],))
     conn.commit()
-    print(f"{row['id']} cancellato")
+    print(f"annullato: {row['text']}")
 
 
 def cmd_reconcile(args) -> None:

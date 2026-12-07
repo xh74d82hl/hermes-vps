@@ -77,15 +77,19 @@ ssh agent "sudo -n chown "$USER:$USER" /opt/hermes-vps/<path>"
 
 These are deliberate; reverting them has bitten us.
 
-- **Reminder messages** are one line plus the text, time first. `hermes-remind new` prints
-  `Domani 09:00 — chiamare il dentista`; `fire` prints `Promemoria 09:00 — <testo>` and
-  nothing else. No id, no JSON, no mirror list in chat: ids live in `hermes-remind list`,
-  and `done` / `snooze` / `rm` resolve a distinctive word from the text. `new --json` keeps
-  the machine-readable output for scripts.
+- **Reminder output** is human, and no id ever goes in chat. `new` prints
+  `Domani 09:00 — chiamare il dentista`, `fire` prints `Promemoria 09:00 — <testo>`,
+  `done` prints `fatto: <testo>`, `snooze` prints `posticipato a <quando>: <testo>`,
+  `rm` prints `annullato: <testo>`. A refused calendar/task copy is one clean
+  `Attenzione: ...` line, never the raw exception. Ids live in `hermes-remind list`,
+  and `done` / `snooze` / `rm` resolve a distinctive word from the text. `--json`
+  keeps the machine-readable result for scripts.
 - **Gateway memory** is `RssAnon` from `/proc/<MainPID>/status`, not systemd's
   `MemoryCurrent`. `MemoryCurrent` is cgroup `memory.current`: it also counts reclaimable
   file cache, which added ~460 MB on top of a ~590 MB process and tripped the 700 MB
-  threshold every week. `free -m` available is the second check.
+  threshold every week. Post-restart baseline: ~266 MB on 2026-12-07, after ~22 days at
+  ~590 MB (~14 MB/day), so growth from that baseline is what to watch. `free -m`
+  available is the second check.
 - **Cron health** is the exit status of `hermes cron doctor` (0 healthy, 1 issues). Do not
   grep its output: the healthy line is "✓ Cron doctor found no issues", so the word
   "issues" is not a failure.

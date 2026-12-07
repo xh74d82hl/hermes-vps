@@ -44,7 +44,10 @@ fi
 # "✓ Cron doctor found no issues" and reported a problem every week.
 CRON="$(as_agent 'hermes cron doctor' 2>&1)"
 CRON_RC=$?
-if [ "$CRON_RC" -ne 0 ]; then
+if [ "$CRON_RC" -eq 127 ]; then
+  add "cron: hermes non eseguibile"
+  fail=$((fail+1))
+elif [ "$CRON_RC" -ne 0 ]; then
   add "cron: ci sono problemi"
   CRON_LINES="$(printf '%s\n' "$CRON" | grep -E '^ +- ' | head -6 || true)"
   [ -n "$CRON_LINES" ] || CRON_LINES="$(printf '%s\n' "$CRON" | head -3)"

@@ -1,7 +1,7 @@
 ---
 name: reminders
 description: "Promemoria che suonano davvero: chiedi cosa/quando, mettili su Google Calendar o Tasks e su Telegram. Usa per 'ricordami', 'remind me', 'promemoria', 'sveglia', 'tra 20 minuti', 'non dimenticare'."
-version: 1.0.1
+version: 1.0.2
 author: Hermes VPS setup
 license: MIT
 platforms: [linux, macos]
@@ -91,12 +91,14 @@ summary of what the command did — the user wants to glance at the time and the
 text, not read the machinery. The `r-xxxx` id stays in `hermes-remind list`.
 
 If it also prints `Attenzione: ...` (Calendar or Tasks refused, usually an
-expired Google login), add one short sentence: the reminder still fires on
-Telegram, only the calendar/task copy is missing. If it prints `Errore: ...`
-(the cron job could not be created), say the opposite, clearly: it is **not**
-scheduled.
+expired Google login), send that line too: it already says the reminder still
+fires on Telegram and only the calendar/task copy is missing. If it prints
+`Errore: ...`, say the opposite, clearly: it is **not** scheduled.
 
 ## Afterwards
+
+Each of these prints one human line — `fatto: <testo>`, `posticipato a <quando>:
+<testo>`, `annullato: <testo>`. Send it; it already names the reminder.
 
 - "fatto", "fatto grazie", "l'ho chiamato" → `hermes-remind done <ref>` (this also
   completes the Google Task). A distinctive word from the text is enough as
