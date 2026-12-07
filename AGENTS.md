@@ -73,6 +73,23 @@ ssh agent "sudo -n chown "$USER:$USER" /opt/hermes-vps/<path>"
 | quarterly, 1st 04:30 | restore drill |
 | on unit failure | Telegram alert with the last journal lines |
 
+## Message formats and the metrics behind them
+
+These are deliberate; reverting them has bitten us.
+
+- **Reminder messages** are one line plus the text, time first. `hermes-remind new` prints
+  `Domani 09:00 — chiamare il dentista`; `fire` prints `Promemoria 09:00 — <testo>` and
+  nothing else. No id, no JSON, no mirror list in chat: ids live in `hermes-remind list`,
+  and `done` / `snooze` / `rm` resolve a distinctive word from the text. `new --json` keeps
+  the machine-readable output for scripts.
+- **Gateway memory** is `RssAnon` from `/proc/<MainPID>/status`, not systemd's
+  `MemoryCurrent`. `MemoryCurrent` is cgroup `memory.current`: it also counts reclaimable
+  file cache, which added ~460 MB on top of a ~590 MB process and tripped the 700 MB
+  threshold every week. `free -m` available is the second check.
+- **Cron health** is the exit status of `hermes cron doctor` (0 healthy, 1 issues). Do not
+  grep its output: the healthy line is "✓ Cron doctor found no issues", so the word
+  "issues" is not a failure.
+
 ## Finance
 
 ### Two sources, not one

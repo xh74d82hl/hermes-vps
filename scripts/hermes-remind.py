@@ -77,6 +77,21 @@ def now() -> datetime:
     return datetime.now().astimezone()
 
 
+_WEEKDAYS_IT = ("Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom")
+
+
+def human_when(at: datetime) -> str:
+    """A time the user can read at a glance: Oggi/Domani, else 'Mer 28/10 09:00'."""
+    today = now().date()
+    if at.date() == today:
+        return f"Oggi {at:%H:%M}"
+    if at.date() == today + timedelta(days=1):
+        return f"Domani {at:%H:%M}"
+    day = _WEEKDAYS_IT[at.weekday()]
+    year = "" if at.year == today.year else f"/{at:%Y}"
+    return f"{day} {at:%d/%m}{year} {at:%H:%M}"
+
+
 def parse_instant(value: str) -> datetime:
     """ISO timestamp (naive = local) or a relative 'in 20m'."""
     value = value.strip()
@@ -369,7 +384,15 @@ def cmd_new(args) -> None:
         out["error"] = f"cron: {exc}"
     conn.commit()
     prune(conn)
-    print(json.dumps(out, ensure_ascii=False, indent=2))
+    if args.json:
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return
+    print(f"{human_when(at)} — {args.text}")
+    for warning in out["warnings"]:
+        reason = warning.splitlines()[0][:120]
+        print(f"Attenzione: {reason} — il promemoria suona comunque su Telegram")
+    if "error" in out:
+        print(f"Errore: {out['error']} — il promemoria non è programmato")
 
 
 def cmd_fire(args) -> None:
@@ -384,7 +407,7 @@ def cmd_fire(args) -> None:
         conn.execute("UPDATE reminders SET status='missed', fired_at=? WHERE id=?",
                      (now().isoformat(), row["id"]))
         conn.commit()
-        print(f"Promemoria perso ({at.strftime('%d/%m %H:%M')}): {row['text']}\n{row['id']}")
+        print(f"Promemoria perso ({at.strftime('%d/%m %H:%M')}): {row['text']}")
         return
     prefix = ("Promemoria (in ritardo) " + label if delta > timedelta(minutes=LATE_MINUTES)
               else "Promemoria " + label)
@@ -392,7 +415,7 @@ def cmd_fire(args) -> None:
                  (now().isoformat(), row["id"]))
     conn.commit()
     drop_wrapper(row["id"])
-    print(f"{prefix} — {row['text']}\n{row['id']}")
+    print(f"{prefix} — {row['text']}")
     if row["voice"]:
         try:
             print(f"MEDIA:{synth_voice(row['id'], row['text'])}")
@@ -496,6 +519,7 @@ def main() -> None:
     n.add_argument("--voice", action="store_true", help="also send a voice note")
     n.add_argument("--deliver", default=DEFAULT_DELIVER, help="cron delivery target")
     n.add_argument("--id", default="", help="force an id (tests)")
+    n.add_argument("--json", action="store_true", help="print the machine-readable result")
     n.set_defaults(func=cmd_new)
 
     ls = sub.add_parser("list", help="list reminders")

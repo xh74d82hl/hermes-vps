@@ -15,16 +15,27 @@ msgs=()
 as_agent() { sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" XDG_RUNTIME_DIR="/run/user/$(id -u "$AGENT_USER")" \
              DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "$AGENT_USER")/bus" bash -lc "$1"; }
 
+# Real gateway footprint: RssAnon from /proc. systemd's MemoryCurrent is cgroup
+# memory.current and counts reclaimable file cache too, so it inflated the reading
+# to ~1.4 GB while the process was using ~600 MB.
+gateway_anon_mb() {
+  local pid
+  pid="$(as_agent 'systemctl --user show hermes-gateway -p MainPID --value' 2>/dev/null)"
+  case "${pid:-}" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$pid" -gt 0 ] || return 1
+  awk '/^RssAnon:/ { printf "%d", $2/1024 }' "/proc/$pid/status" 2>/dev/null
+}
+
 DISK="$(df -P / | awk 'NR==2 {gsub("%","",$5); print $5}')"
 [ "${DISK:-0}" -ge "$DISK_LIMIT" ] && msgs+=("Disco al ${DISK}% (soglia ${DISK_LIMIT}%)")
 
 MEM="$(free -m | awk '/^Mem:/ {print $7}')"
 [ "${MEM:-9999}" -le "$MEM_LIMIT_MB" ] && msgs+=("Memoria disponibile ${MEM} MB (soglia ${MEM_LIMIT_MB})")
 
-RSS="$(as_agent 'systemctl --user show hermes-gateway -p MemoryCurrent --value' 2>/dev/null)"
+RSS="$(gateway_anon_mb)"
 case "$RSS" in
   ''|*[!0-9]*) ;;
-  *) [ "$RSS" -ge $((RSS_LIMIT_MB*1024*1024)) ] && msgs+=("Gateway a $((RSS/1048576)) MB (soglia ${RSS_LIMIT_MB})") ;;
+  *) [ "$RSS" -ge "$RSS_LIMIT_MB" ] && msgs+=("Gateway a ${RSS} MB (soglia ${RSS_LIMIT_MB})") ;;
 esac
 
 ACTIVE="$(as_agent 'systemctl --user is-active hermes-gateway' 2>/dev/null)"

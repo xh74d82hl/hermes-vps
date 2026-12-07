@@ -16,6 +16,17 @@ as_agent() { sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" XDG_RUNTIME_DIR="/run/
 
 add() { lines+=("$1"); }
 
+# The real gateway footprint. systemd's MemoryCurrent is cgroup memory.current, which
+# also counts reclaimable file cache: it read 1.4 GB while the process itself was using
+# ~600 MB. RssAnon from /proc is the part that can actually grow and leak.
+gateway_anon_mb() {
+  local pid
+  pid="$(as_agent 'systemctl --user show hermes-gateway -p MainPID --value' 2>/dev/null)"
+  case "${pid:-}" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$pid" -gt 0 ] || return 1
+  awk '/^RssAnon:/ { printf "%d", $2/1024 }' "/proc/$pid/status" 2>/dev/null
+}
+
 # --- doctor.sh: failures and warnings only
 DOC="$(bash /opt/hermes-vps/scripts/doctor.sh 2>&1 || true)"
 FAILS="$(printf '%s\n' "$DOC" | grep -E '^\s+(FAIL|WARN)' || true)"
@@ -29,10 +40,15 @@ else
 fi
 
 # --- cron: jobs that are late, failing, or unable to deliver
-CRON="$(as_agent 'hermes cron doctor' 2>&1 || true)"
-if printf '%s\n' "$CRON" | grep -qiE 'issue|error|failed|late|overdue'; then
+# Use the exit code. Grepping the text for "issue" matched the healthy line
+# "✓ Cron doctor found no issues" and reported a problem every week.
+CRON="$(as_agent 'hermes cron doctor' 2>&1)"
+CRON_RC=$?
+if [ "$CRON_RC" -ne 0 ]; then
   add "cron: ci sono problemi"
-  printf '%s\n' "$CRON" | grep -iE 'issue|error|failed|late|overdue' | head -6 | while IFS= read -r l; do add "  ${l:0:110}"; done
+  CRON_LINES="$(printf '%s\n' "$CRON" | grep -E '^ +- ' | head -6 || true)"
+  [ -n "$CRON_LINES" ] || CRON_LINES="$(printf '%s\n' "$CRON" | head -3)"
+  while IFS= read -r l; do add "  ${l:0:130}"; done <<< "$CRON_LINES"
   fail=$((fail+1))
 else
   add "cron: nessun problema"
@@ -69,10 +85,10 @@ MEM="$(free -m | awk '/^Mem:/ {print $7}')"
 add "memoria: ${MEM} MB disponibili"
 [ "${MEM:-9999}" -le 250 ] && warn=$((warn+1)) && add "  ^ poca memoria libera"
 
-RSS="$(as_agent 'systemctl --user show hermes-gateway -p MemoryCurrent --value' 2>/dev/null)"
+RSS="$(gateway_anon_mb)"
 case "$RSS" in
   ''|*[!0-9]*) add "gateway: non leggibile" ;;
-  *) add "gateway: $((RSS/1048576)) MB" ; [ "$RSS" -ge 734003200 ] && warn=$((warn+1)) && add "  ^ sopra i 700 MB" ;;
+  *) add "gateway: ${RSS} MB" ; [ "$RSS" -ge 700 ] && warn=$((warn+1)) && add "  ^ sopra i 700 MB" ;;
 esac
 UP="$(as_agent 'systemctl --user show hermes-gateway -p ActiveState --value' 2>/dev/null)"
 [ "$UP" = "active" ] || { add "gateway: non attivo ($UP)"; fail=$((fail+1)); }

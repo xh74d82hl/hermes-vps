@@ -1,7 +1,7 @@
 ---
 name: reminders
 description: "Promemoria che suonano davvero: chiedi cosa/quando, mettili su Google Calendar o Tasks e su Telegram. Usa per 'ricordami', 'remind me', 'promemoria', 'sveglia', 'tra 20 minuti', 'non dimenticare'."
-version: 1.0.0
+version: 1.0.1
 author: Hermes VPS setup
 license: MIT
 platforms: [linux, macos]
@@ -62,8 +62,8 @@ Hard rules:
 - **Never invent a time silently.** A guess is allowed only when it is labelled as one.
 - Never add people, places or details they did not say.
 - Reply in Italian, in plain sentences: no emoji, no English, no "⏰" decoration.
-  A bare `Mer 28/10 09:00 — <testo> · calendario + Telegram · r-7f3a` is the whole
-  confirmation the user needs.
+  The line `hermes-remind new` prints is the whole confirmation: time and text,
+  nothing else.
 
 ## Which mirror
 
@@ -82,20 +82,25 @@ Voice: add `--voice` **only** if they ask for it ("a voce", "mandami un audio",
 
 ## Confirming
 
-After `new`, say one line with what actually exists — plain text, Italian:
+`hermes-remind new` already prints the only confirmation the user needs:
 
-> Mer 28/10 09:00 — "chiamare il dentista" · calendario + Telegram · r-7f3a
+> Domani 09:00 — chiamare il dentista
 
-If the output contains `warnings` (Calendar or Tasks refused, usually an expired
-Google login), say that the **reminder will still fire on Telegram** and only the
-calendar/task copy is missing, with the reason. If it contains `error` (the cron
-job could not be created), say the opposite, clearly: it is **not** scheduled.
+Send that line as it is. Nothing else: no JSON, no id, no list of mirrors, no
+summary of what the command did — the user wants to glance at the time and the
+text, not read the machinery. The `r-xxxx` id stays in `hermes-remind list`.
+
+If it also prints `Attenzione: ...` (Calendar or Tasks refused, usually an
+expired Google login), add one short sentence: the reminder still fires on
+Telegram, only the calendar/task copy is missing. If it prints `Errore: ...`
+(the cron job could not be created), say the opposite, clearly: it is **not**
+scheduled.
 
 ## Afterwards
 
 - "fatto", "fatto grazie", "l'ho chiamato" → `hermes-remind done <ref>` (this also
-  completes the Google Task). Use the `r-xxxx` id from the message when they reply
-  to it; otherwise a distinctive word from the text is enough.
+  completes the Google Task). A distinctive word from the text is enough as
+  `<ref>`; use the `r-xxxx` id only if two reminders could match.
 - "tra 10 minuti", "snooze", "ricordamelo dopo" → `hermes-remind snooze <ref> 10m`.
 - "annulla", "lascia perdere" → `hermes-remind rm <ref>`.
 - "che promemoria ho?", "cosa devo fare oggi?" → `hermes-remind list`.
