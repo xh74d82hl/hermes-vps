@@ -6,9 +6,17 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$HERE/vars.env"
 [ -f /etc/hermes-backup.env ] || { echo "create /etc/hermes-backup.env first (see backup.example.env)" >&2; exit 1; }
-chmod 600 /etc/hermes-backup.env
+# DESTDIR renders the files into a throwaway tree instead of the system; the
+# drift check (scripts/verify-deploy.sh) uses it to compare against what is
+# actually installed without touching anything.
+DESTDIR="${DESTDIR:-}"
+if [ -z "$DESTDIR" ]; then
+  chmod 600 /etc/hermes-backup.env
+fi
+OUT="$DESTDIR/usr/local/sbin/hermes-backup"
+mkdir -p "$(dirname "$OUT")"
 
-cat > /usr/local/sbin/hermes-backup <<EOF
+cat > "$OUT" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 set -a; . /etc/hermes-backup.env; set +a
@@ -37,9 +45,16 @@ restic backup \${RESTIC_EXTRA_ARGS:-} --tag hermes \\
   "\$SRC" "\$DUMP" \$(for d in ${BACKUP_EXTRA_PATHS:-}; do [ -e "\$d" ] && echo "\$d"; done)
 hb "\$HEARTBEAT"
 EOF
-chmod 700 /usr/local/sbin/hermes-backup
+chmod 700 "$OUT"
 
-cp "$HERE/systemd/hermes-backup.service" "$HERE/systemd/hermes-backup.timer" /etc/systemd/system/
+mkdir -p "$DESTDIR/etc/systemd/system"
+cp "$HERE/systemd/hermes-backup.service" "$HERE/systemd/hermes-backup.timer" "$DESTDIR/etc/systemd/system/"
+
+if [ -n "$DESTDIR" ]; then
+  echo "rendered into $DESTDIR (no system changes)"
+  exit 0
+fi
+
 systemctl daemon-reload
 set -a; . /etc/hermes-backup.env; set +a
 restic snapshots >/dev/null 2>&1 || restic init

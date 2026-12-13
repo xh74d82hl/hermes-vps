@@ -8,6 +8,8 @@ anything. It describes the machine as it is, not as it was planned.
 A self-hosted **Hermes Agent** on a Debian VPS, reachable through Telegram. This repository
 holds the install and operations scripts; the agent's data lives outside it, on the box.
 
+Open work lives in `TODO.md` (read it at session start, update it at session end).
+
 - VPS: SSH alias `agent`, logs in as the admin user, agent user `hermes` (no sudo, no docker).
 - Deployed copy of this repo: `/opt/hermes-vps` (git clone, pulls as the admin user).
 - Public repo: `github.com/xh74d82hl/hermes-vps`. Nothing personal goes in it.
@@ -185,5 +187,12 @@ category is new, so old bar rows are not migrated yet.
 - Every install script is idempotent and lives in `scripts/install-*.sh`.
 - Systemd units go in `systemd/`, timers enabled by the installer, failures wired to
   `hermes-alert@%n.service`.
+- **Edit the repo, then run the installer; never edit `/usr/local/sbin/hermes-*`
+  or `/etc/systemd/system/hermes-*` on the box.** `sudo make verify` compares the
+  installed files with what this repo would install (verbatim scripts and units by
+  sha256, `hermes-backup` by rendering it into a temp dir) and exits 1 on drift.
+- `setup-backup.sh` expands `BACKUP_EXTRA_PATHS` when it writes
+  `/usr/local/sbin/hermes-backup`: after editing `vars.env`, re-run the script or
+  `make verify` will report drift.
 - Comments explain **why**, one line. The code shows what.
 - The public repo carries no names, IBANs, merchant lists or data files.
