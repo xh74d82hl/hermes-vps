@@ -10,6 +10,15 @@ set -uo pipefail
 IN="${1:-}"
 [ -n "$IN" ] && [ -s "$IN" ] || exit 0
 
+# A stale text file is the one failure that sounds like success: the audio is fresh,
+# the words are weeks old. Refuse it loudly so the job fails instead of lying.
+TODAY="$(TZ=Europe/Rome date +%F)"
+SRC_DAY="$(TZ=Europe/Rome date -r "$IN" +%F 2>/dev/null || echo missing)"
+if [ "$SRC_DAY" != "$TODAY" ]; then
+  echo "brief-speak: $IN is dated $SRC_DAY, not today ($TODAY) — refusing a stale brief" >&2
+  exit 1
+fi
+
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 VOICE="${BRIEF_VOICE:-it-IT-ElsaNeural}"
 MAX_CHARS="${BRIEF_MAX_CHARS:-1600}"
@@ -60,4 +69,8 @@ done
 "$PY_BIN" -m edge_tts --voice "$VOICE" --text "$TEXT" --write-media "$MP3" >/dev/null 2>&1 || exit 1
 ffmpeg -y -loglevel error -i "$MP3" -c:a libopus -b:a 48k "$OUT" >/dev/null 2>&1 || exit 1
 rm -f "$MP3"
-[ -s "$OUT" ] && printf 'MEDIA:%s\n' "$OUT"
+if [ -s "$OUT" ]; then
+  # Consume the scratch text: tomorrow's run cannot silently re-speak today's words.
+  case "$IN" in /tmp/brief-voice*) rm -f "$IN" ;; esac
+  printf 'MEDIA:%s\n' "$OUT"
+fi

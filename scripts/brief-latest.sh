@@ -24,7 +24,9 @@ PY
 F="$(ls -t "$H/cron/output/$ID"/*.md 2>/dev/null | head -1)"
 [ -n "$F" ] && [ -s "$F" ] || exit 0
 
-awk '/^## Response/{flag=1; next} flag' "$F" \
+# Last heading wins, same rule as Hermes' own archive parser: a prompt that quotes
+# "## Response" must never masquerade as the answer.
+awk '/^## Response/{buf=""; seen=1; next} seen{buf=buf $0 "\n"} END{printf "%s", buf}' "$F" \
   | grep -v '^MEDIA:' \
   | sed '/^[[:space:]]*$/d' \
   | head -60

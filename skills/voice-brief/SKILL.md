@@ -45,11 +45,15 @@ Struttura che funziona: cosa c'è oggi (max 3), cosa devi fare tu, una riga di c
 
 ## Come consegnarla
 
-Scrivi il testo riscritto in un file, poi:
+Scrivi il testo riscritto in `/tmp/brief-voice.txt`, poi:
 
 ```bash
-~/.hermes/scripts/brief-speak.sh /tmp/brief-voice-$(date +%F).txt
+~/.hermes/scripts/brief-speak.sh /tmp/brief-voice.txt
 ```
+
+**Scrivi sempre il file, a ogni esecuzione.** Lo script rifiuta un file che non è di oggi e,
+dopo aver prodotto l'audio, cancella il file: riusare quello di ieri è impossibile, non basta
+sperare di ricordarselo.
 
 Stampa `MEDIA:/tmp/....ogg`. **La tua risposta finale deve essere solo quella riga**, senza
 commenti prima o dopo. Se lo script non stampa niente, rispondi `[SILENT]`.
