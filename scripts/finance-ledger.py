@@ -1465,42 +1465,53 @@ def bank_sync(conn: sqlite3.Connection, days_back: int = 30) -> dict:
     Rows are keyed by the bank's entry_reference plus the product, which is the same
     UUID the PDF prints: a statement imported later lands on the same rows instead of
     duplicating them.
+
+    What the bank failed to give is listed under "problems": the rows are kept, and the
+    command exits non-zero so the unit raises its alert.
     """
     import datetime
 
     session = _eb_session()
     since = (date.today() - timedelta(days=days_back)).isoformat()
-    added = updated = 0
+    added = updated = provisional = 0
     accounts = []
+    problems = []
 
     for acct in session.get("accounts", []):
         uid = acct["uid"]
-        product = EB_PRODUCT.get(acct.get("cash_account_type", ""), "conto")
+        kind = acct.get("cash_account_type", "")
+        product = EB_PRODUCT.get(kind, "conto")
         iban = (acct.get("account_id") or {}).get("iban") or ""
 
+        amount, source, failed = None, "api", "nessun saldo nella risposta"
         try:
-            bal = _eb_get(f"/accounts/{uid}/balances").get("balances", [])
-        except Exception:
-            bal = []
-        amount = None
-        for b in bal:
-            if b.get("balance_type") in ("ITAV", "CLAV", "OPAV"):
-                amount = float((b.get("balance_amount") or {}).get("amount") or 0)
-                break
-        source = "api"
-        if not amount and product == "deposito":
+            for b in _eb_get(f"/accounts/{uid}/balances").get("balances", []):
+                value = (b.get("balance_amount") or {}).get("amount")
+                if b.get("balance_type") in ("ITAV", "CLAV", "OPAV") and value is not None:
+                    amount, failed = float(value), ""
+                    break
+        except Exception as exc:
+            failed = str(exc)[:80]
+        if not failed and not amount and product == "deposito":
             derived = derived_balance(conn, product)
             if derived:
                 amount, source = derived
-        conn.execute(
-            "INSERT INTO account (uid, name, kind, iban_last4, balance, balance_source,"
-            " currency, updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET"
-            " balance=excluded.balance, balance_source=excluded.balance_source,"
-            " currency=excluded.currency, updated_at=excluded.updated_at, name=excluded.name",
-            (uid, acct.get("name", ""), acct.get("cash_account_type", ""), iban[-4:],
-             amount, source, acct.get("currency", "EUR"),
-             datetime.datetime.now().astimezone().isoformat(timespec="seconds")))
-        accounts.append({"name": acct.get("name"), "type": acct.get("cash_account_type"),
+        stored = conn.execute("SELECT balance, balance_source FROM account WHERE uid=?",
+                              (uid,)).fetchone()
+        if failed:
+            problems.append(f"saldo {kind} non aggiornato ({failed})")
+            amount, source = stored or (None, "non disponibile")
+        # a balance we could not refresh stays as it was, with the date it had
+        if not (failed and stored):
+            conn.execute(
+                "INSERT INTO account (uid, name, kind, iban_last4, balance, balance_source,"
+                " currency, updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET"
+                " balance=excluded.balance, balance_source=excluded.balance_source,"
+                " currency=excluded.currency, updated_at=excluded.updated_at, name=excluded.name",
+                (uid, acct.get("name", ""), kind, iban[-4:],
+                 amount, source, acct.get("currency", "EUR"),
+                 datetime.datetime.now().astimezone().isoformat(timespec="seconds")))
+        accounts.append({"name": acct.get("name"), "type": kind,
                           "iban_last4": iban[-4:], "balance": amount,
                           "balance_source": source, "product": product})
 
@@ -1528,27 +1539,38 @@ def bank_sync(conn: sqlite3.Connection, days_back: int = 30) -> dict:
                 bucket = bucket_for(amt, raw)
                 category = known["category"] if known else contract_category(bucket)
                 txid = f"{ref}:{product}"
+                booked = t.get("booking_date")
                 existing = conn.execute("SELECT id FROM fact_feed WHERE id=?", (txid,)).fetchone()
                 if existing:
                     conn.execute("UPDATE fact_feed SET bank_status=? WHERE id=?",
                                  (t.get("status"), txid))
+                    if booked:
+                        conn.execute("UPDATE fact_feed SET date=?, note=NULL WHERE id=?"
+                                     " AND note LIKE 'data provvisoria%'", (booked, txid))
                     updated += 1
                     continue
+                day = (booked or t.get("value_date") or t.get("transaction_date")
+                       or date.today().isoformat())
+                note = None if booked else "data provvisoria: la banca non ha ancora dato la sua"
+                provisional += not booked
                 conn.execute(
                     "INSERT INTO fact_feed (id, statement_id, product, date, amount, merchant_raw,"
-                    " merchant_key, category, bucket, bank_status)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    (txid, "bank", product, t.get("booking_date") or since, amt, raw,
-                     key_name, category, bucket, t.get("status")))
+                    " merchant_key, category, bucket, bank_status, note)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (txid, "bank", product, day, amt, raw,
+                     key_name, category, bucket, t.get("status"), note))
                 conn.execute("INSERT OR IGNORE INTO merchant (key, name) VALUES (?,?)",
                              (key_name, raw))
                 added += 1
             key = data.get("continuation_key")
             if not key:
                 break
+        else:
+            problems.append(f"movimenti {kind} incompleti: restano pagine oltre la decima")
 
     conn.commit()
     return {"accounts": accounts, "added": added, "updated": updated,
+            "provisional_dates": provisional, "problems": problems,
             "since": since, "days_left": session_days_left()}
 
 
@@ -1802,7 +1824,8 @@ def report(conn: sqlite3.Connection, out: Path, month: str = "") -> dict:
                 label = a["label"] or ("Operativo" if a["kind"] == "CACC" else a["kind"])
                 src = a["balance_source"] or ""
                 o.append(f"<tr><td>{html.escape(label)}</td>"
-                         f"<td class='n'>{money(a['balance'] or 0)}</td>"
+                         f"<td class='n'>"
+                         f"{'non disponibile' if a['balance'] is None else money(a['balance'])}</td>"
                          f"<td class='muted'>{html.escape(src[:46])}</td>"
                          f"<td class='muted'>{(a['updated_at'] or '')[:16].replace('T', ' ')}</td></tr>")
             o.append("</table>")
@@ -2123,16 +2146,11 @@ def main() -> None:
         conn.commit()
         print(f"etichettato {row['uid']} come '{a.label}'")
     elif a.cmd == "bank-sync":
-        print(json.dumps(bank_sync(conn, a.days), indent=2, ensure_ascii=False))
-        left = session_days_left()
-        if left is not None and left <= 21:
-            import subprocess as _sp
-            msg = (f"Consenso bancario in scadenza tra {left} giorni (Enable Banking).\n\n"
-                   "Per rinnovarlo:\n"
-                   "1. sudo -u hermes env HOME=/home/hermes finance-ledger bank-auth\n"
-                   "2. apri il link, autorizza Revolut, incolla il codice a:\n"
-                   "   finance-ledger bank-session <codice>")
-            _sp.run(["/usr/local/sbin/hermes-notify"], input=msg, text=True, check=False)
+        # the consent expiry is announced by the daily guard, which can notify; this job cannot
+        result = bank_sync(conn, a.days)
+        print(json.dumps(result, indent=2, ensure_ascii=False), flush=True)
+        if result["problems"]:      # flushed first, so the alert ends with the reason
+            raise SystemExit("bank-sync incompleto: " + "; ".join(result["problems"]))
     elif a.cmd == "review":
         rows = review(conn)
         if not rows:

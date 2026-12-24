@@ -369,5 +369,134 @@ class ReconcileTest(HealthyMonth):
                          {"conto": 245.0, "deposito": 520.0})
 
 
+class Bank:
+    """Stands in for the bank's API: balances and pages of transactions, per account."""
+
+    def __init__(self):
+        self.balances = {"u-conto": 100.0, "u-risparmio": 0.0}
+        self.pages = {}
+
+    def get(self, path):
+        uid, what = re.match(r"/accounts/([^/]+)/(\w+)", path).groups()
+        if what == "balances":
+            value = self.balances[uid]
+            if isinstance(value, Exception):
+                raise value
+            if value is None:
+                return {"balances": [{"balance_type": "XPCD", "balance_amount": {"amount": "1.00"}}]}
+            return {"balances": [{"balance_type": "ITAV", "balance_amount": {
+                "amount": f"{value:.2f}", "currency": "EUR"}}]}
+        pages = self.pages.get(uid, [[]])
+        at = int((re.search(r"continuation_key=(\d+)", path) or [0, 0])[1])
+        answer = {"transactions": pages[at]}
+        if at + 1 < len(pages):
+            answer["continuation_key"] = str(at + 1)
+        return answer
+
+
+def movement(ref, amount, name="Emporio Prova", status="BOOK", **dates):
+    return {"entry_reference": ref, "status": status, **dates,
+            "transaction_amount": {"amount": f"{abs(amount):.2f}", "currency": "EUR"},
+            "credit_debit_indicator": "DBIT" if amount < 0 else "CRDT",
+            "creditor": {"name": name}}
+
+
+class BankCase(LedgerCase):
+    accounts = [("u-conto", "CACC")]
+    days_left = 90
+
+    def setUp(self):
+        super().setUp()
+        self.new_db()
+        self.bank = Bank()
+        self.ledger._eb_get = self.bank.get
+        home = self.home / ".hermes" / "enablebanking"
+        home.mkdir()
+        until = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
+            days=self.days_left, hours=1)
+        (home / "session.json").write_text(json.dumps({
+            "access": {"valid_until": until.isoformat()},
+            "accounts": [{"uid": uid, "cash_account_type": kind, "name": "Persona Inventata",
+                          "currency": "EUR", "account_id": {"iban": "XX00INVENTATO0000"}}
+                         for uid, kind in self.accounts]}))
+
+
+class BankSyncTest(BankCase):
+    def test_a_good_sync_stores_rows_and_balance(self):
+        self.bank.pages["u-conto"] = [[movement("m1", -9.5, booking_date="2030-03-18")]]
+        self.ok("bank-sync")
+        self.assertEqual(self.sql("SELECT id, date, amount, note FROM fact_feed"),
+                         [("m1:conto", "2030-03-18", -9.5, None)])
+        self.assertEqual(self.sql("SELECT balance, balance_source FROM account"), [(100.0, "api")])
+
+    def test_a_failed_balance_keeps_the_old_one_and_still_saves_the_rows(self):
+        self.ok("bank-sync")
+        self.sql("UPDATE account SET updated_at='2030-03-13T08:30:00+01:00'")
+        before = self.dump("account")
+        for failure in (OSError("HTTP Error 503"), None):      # no answer, no usable answer
+            with self.subTest(failure=failure):
+                self.bank.balances["u-conto"] = failure
+                ref = f"m-{failure}"
+                self.bank.pages["u-conto"] = [[movement(ref, -9.5, booking_date="2030-03-18")]]
+                code, out, err = self.cli("bank-sync")
+                self.assertEqual(code, 1)
+                self.assertIn("saldo CACC", err)
+                self.assertIn('"balance": 100.0', out)
+                self.assertEqual(self.dump("account"), before)
+                self.assertEqual(self.sql("SELECT COUNT(*) FROM fact_feed WHERE id=?",
+                                          (f"{ref}:conto",)), [(1,)])
+
+    def test_a_balance_never_received_is_not_shown_as_zero(self):
+        self.bank.balances["u-conto"] = OSError("HTTP Error 503")
+        self.bank.pages["u-conto"] = [[movement("m1", -9.5, booking_date="2030-03-18")]]
+        self.assertEqual(self.cli("bank-sync")[0], 1)
+        self.ok("report")
+        accounts = (self.dir / "dashboard.html").read_text().split("<h2>Conti</h2>")[1]
+        self.assertIn("non disponibile", accounts.split("</table>")[0])
+        self.assertNotIn("€ 0,00", accounts.split("</table>")[0])
+
+    def test_pages_left_behind_are_reported(self):
+        pages = [[movement(f"p{i}", -1.0 - i, booking_date="2030-03-18")] for i in range(11)]
+        self.bank.pages["u-conto"] = pages
+        code, _, err = self.cli("bank-sync")
+        self.assertEqual(code, 1)
+        self.assertIn("movimenti CACC", err)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM fact_feed"), [(10,)])
+        self.bank.pages["u-conto"] = pages[:10]
+        self.ok("bank-sync")
+
+    def test_a_row_without_booking_date_gets_the_best_date_known(self):
+        self.bank.pages["u-conto"] = [[
+            movement("v", -1.0, status="PDNG", value_date="2030-03-17",
+                     transaction_date="2030-03-16"),
+            movement("t", -2.0, status="PDNG", transaction_date="2030-03-15"),
+            movement("n", -3.0, status="PDNG")]]
+        self.assertEqual(json.loads(self.ok("bank-sync"))["provisional_dates"], 3)
+        rows = {i: (day, note) for i, day, note in
+                self.sql("SELECT id, date, note FROM fact_feed")}
+        self.assertEqual({i: day for i, (day, _) in rows.items()},
+                         {"v:conto": "2030-03-17", "t:conto": "2030-03-15",
+                          "n:conto": "2030-03-20"})
+        self.assertTrue(all("provvisoria" in note for _, note in rows.values()), rows)
+        # once booked, the real date replaces the provisional one, and only that one
+        self.sql("UPDATE fact_feed SET note='duplicato di x' WHERE id='t:conto'")
+        self.bank.pages["u-conto"] = [[movement(i, -1.0, booking_date="2030-03-19")
+                                       for i in "vt"]]
+        self.ok("bank-sync")
+        self.assertEqual(self.sql("SELECT id, date, note FROM fact_feed WHERE id<>'n:conto'"
+                                  " ORDER BY id"),
+                         [("t:conto", "2030-03-15", "duplicato di x"),
+                          ("v:conto", "2030-03-19", None)])
+
+
+class ConsentTest(BankCase):
+    days_left = 5
+
+    def test_a_consent_near_its_end_does_not_call_the_root_only_notifier(self):
+        refused = PermissionError(13, "Permission denied: /usr/local/sbin/hermes-notify")
+        with mock.patch("subprocess.run", side_effect=refused):
+            self.assertEqual(json.loads(self.ok("bank-sync"))["days_left"], 5)
+
+
 if __name__ == "__main__":
     unittest.main()
