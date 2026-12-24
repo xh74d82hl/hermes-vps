@@ -23,7 +23,7 @@ class PlantedSymlink(unittest.TestCase):
         self.assertIn("finance-ledger insights", box.at(SHIM).read_text())
 
     def test_directory_behind_the_link_gets_no_file(self):
-        for installer in ("install-finance", "install-reminders"):
+        for installer in ("install-finance", "install-reminders", "install-google"):
             rendered = Box(self)
             self.assertEqual(rendered.render(installer).returncode, 0)
             for path in (p for p in rendered.files() if p.startswith(HOME)):

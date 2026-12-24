@@ -61,7 +61,7 @@ hint() { # rendered file, installed file, installed path
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-for installer in setup-backup install-alerts install-ops install-reminders install-finance; do
+for installer in setup-backup install-alerts install-ops install-reminders install-finance install-google; do
   # A partial render would hide files from the comparison, so it can never end in "no drift".
   DESTDIR="$TMP" bash "$HERE/scripts/$installer.sh" >/dev/null || bad "$installer.sh" "cannot render"
 done

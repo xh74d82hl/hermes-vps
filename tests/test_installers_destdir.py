@@ -5,6 +5,7 @@ import unittest
 from installers.box import AGENT, HOME, SKILLS, UNITS, Box
 
 SBIN, SCRIPTS = "/usr/local/sbin", f"{HOME}/.hermes/scripts"
+GOOGLE = f"{SKILLS}/google-workspace"
 EXPECTED = {
     "install-alerts": {
         f"{SBIN}/hermes-alert": 0o700,
@@ -33,6 +34,16 @@ EXPECTED = {
         f"{UNITS}/hermes-bank-sync.service": 0o644,
         f"{UNITS}/hermes-bank-sync.timer": 0o644,
     },
+    "install-google": {
+        f"{GOOGLE}/SKILL.md": 0o644,
+        f"{GOOGLE}/references/daily-brief.md": 0o644,
+        f"{GOOGLE}/references/gmail-search-syntax.md": 0o644,
+        f"{GOOGLE}/references/oauth-publishing.md": 0o644,
+        f"{GOOGLE}/scripts/_hermes_home.py": 0o644,
+        f"{GOOGLE}/scripts/google_api.py": 0o644,
+        f"{GOOGLE}/scripts/gws_bridge.py": 0o755,
+        f"{GOOGLE}/scripts/setup.py": 0o644,
+    },
 }
 
 
@@ -58,7 +69,7 @@ class Destdir(unittest.TestCase):
                 self.assertEqual(box.files(box.clone), before)
 
     def test_agent_files_belong_to_the_agent(self):
-        for installer in ("install-reminders", "install-finance"):
+        for installer in ("install-reminders", "install-finance", "install-google"):
             with self.subTest(installer):
                 box = Box(self)
                 self.assertEqual(box.render(installer).returncode, 0)
@@ -101,6 +112,7 @@ class WithoutDestdir(unittest.TestCase):
             "install-ops": "systemctl enable --now hermes-health.timer hermes-guard.timer hermes-drill.timer",
             "install-reminders": None,
             "install-finance": "systemctl enable --now hermes-bank-sync.timer",
+            "install-google": None,
         }
         for installer, enable in timers.items():
             with self.subTest(installer):
@@ -108,7 +120,8 @@ class WithoutDestdir(unittest.TestCase):
                 credentials = {"/etc/hermes-alert.env": 0o600} if installer == "install-alerts" else {}
                 self.assertEqual({p: mode for p, (mode, _) in box.files().items()},
                                  {**EXPECTED[installer], **credentials})
-                self.assertEqual("systemctl daemon-reload" in box.calls(), installer != "install-reminders")
+                self.assertEqual("systemctl daemon-reload" in box.calls(),
+                                 installer not in ("install-reminders", "install-google"))
                 if enable:
                     self.assertIn(enable, box.calls())
 

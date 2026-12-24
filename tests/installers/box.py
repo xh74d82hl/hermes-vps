@@ -18,7 +18,7 @@ SKILLS = f"{HOME}/.hermes/skills/productivity"
 UNITS = "/etc/systemd/system"
 TIMERS = [f"hermes-{t}.timer" for t in ("backup", "bank-sync", "health", "guard", "drill")]
 ALL_INSTALLERS = ["setup-backup", "install-alerts", "install-ops", "install-reminders",
-                  "install-finance"]
+                  "install-finance", "install-google"]
 
 TOOLS = """awk basename bash cat chmod cmp cp cut date diff dirname env false find git grep head
 ls mkdir mktemp mv readlink realpath rm sed sh sha256sum sort tail tee touch tr true uniq wc""".split()
