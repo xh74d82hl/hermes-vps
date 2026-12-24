@@ -9,6 +9,11 @@ ENVF="/etc/hermes-backup.env"
 set -a; . "$ENVF"; set +a
 export HOME=/root
 
+# A run that was cut off leaves its lock behind, and one such lock blocks this check for good.
+# Without options this removes only locks whose process is gone, never one in use. If it fails,
+# the check below says why.
+restic unlock >/dev/null 2>&1
+
 # It takes the repository's exclusive lock, so give a backup that is still running time to finish.
 SAID="$(restic check --read-data --retry-lock 15m 2>&1 | tail -n 15; exit "${PIPESTATUS[0]}")"
 RC=$?
