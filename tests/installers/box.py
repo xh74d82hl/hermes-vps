@@ -80,6 +80,7 @@ class Box:
     def __init__(self, test):
         if os.geteuid() == 0:  # file permissions are the last line of the sandbox
             test.skipTest("run the installer tests as an ordinary user")
+        test.addCleanup(os.umask, os.umask(0o022))  # root's on the box: the installed modes depend on it
         tmp = tempfile.TemporaryDirectory(prefix="hermes-box-")
         test.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name).resolve()
