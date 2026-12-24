@@ -74,6 +74,14 @@ class GuardTest(unittest.TestCase):
         (self.box.root / "bin/restic").unlink()
         self.assertOneMessage(self.guard(), "Backup non verificabile")
 
+    def test_backup_snapshot_unreadable(self):
+        for name, restic in {"restic fails": "echo wrong password >&2; exit 1", "no snapshot yet": "echo '[]'",
+                             "no answer": "exit 0", "not json": "echo locked",
+                             "no valid date": """echo '[{"time": "soon"}]'"""}.items():
+            with self.subTest(name):
+                self.box.stub("restic", f"#!/bin/bash\n{restic}\n")
+                self.assertOneMessage(self.guard(), "Backup: non riesco a leggere l'ultimo snapshot")
+
     def test_bank_session_without_a_valid_date(self):
         for data in ({}, {"access": {"valid_until": "soon"}}, {"access": {"valid_until": "2030-01-01"}}, []):
             with self.subTest(data=data):

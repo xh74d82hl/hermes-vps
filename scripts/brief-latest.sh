@@ -4,22 +4,22 @@
 set -uo pipefail
 
 H="${HERMES_HOME:-$HOME/.hermes}"
-[ -f "$H/cron/jobs.json" ] || exit 0
 
+# No text and exit 0 means an empty brief, so a job that cannot be found must fail instead.
 ID="$(python3 - "$H/cron/jobs.json" <<'PY'
 import json, sys
+path = sys.argv[1]
 try:
-    data = json.load(open(sys.argv[1]))
-except Exception:
-    raise SystemExit(0)
-jobs = data.get("jobs", []) if isinstance(data, dict) else data
-for job in jobs:
-    if job.get("name") == "morning-brief":
-        print(job.get("id", ""))
-        break
+    data = json.load(open(path))
+    jobs = data["jobs"] if isinstance(data, dict) else data
+    ids = [job.get("id") for job in jobs if job.get("name") == "morning-brief"]
+except Exception as exc:
+    raise SystemExit(f"brief-latest: cannot read {path}: {exc!r}")
+if not ids or not ids[0]:
+    raise SystemExit(f"brief-latest: no job called morning-brief in {path}")
+print(ids[0])
 PY
-)"
-[ -n "$ID" ] || exit 0
+)" || exit 1
 
 F="$(ls -t "$H/cron/output/$ID"/*.md 2>/dev/null | head -1)"
 

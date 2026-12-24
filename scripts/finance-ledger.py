@@ -97,14 +97,18 @@ NOISE_RE = re.compile(
 
 # ATECO 2007 -> category. Only unambiguous codes are mapped: a wrong category is worse
 # than an unclassified merchant, because it silently poisons every later month.
+# The first match wins, so a longer code goes before the group it belongs to.
 ATECO_MAP = [
     ("47.11", "Spesa"),            # supermercati, minimarket, discount
     ("47.26", "Smoking"),          # commercio al dettaglio di prodotti del tabacco
     ("47.2", "Spesa"),             # alimentari specializzati (frutta, carne, pane)
     ("47.73", "Salute"), ("47.74", "Salute"), ("47.75", "Salute"),
-    ("47.7", "Shopping"), ("47.5", "Shopping"), ("47.4", "Shopping"),
-    ("47.6", "Shopping"), ("47.8", "Shopping"), ("47.9", "Shopping"),
-    ("47.3", "Shopping"), ("47.1", "Shopping"), ("47.", "Shopping"),
+    ("47.71", "Abbigliamento"), ("47.72", "Abbigliamento"),  # vestiti, scarpe
+    ("47.4", "Elettronica"), ("47.54", "Elettronica"),       # informatica, elettrodomestici
+    ("47.59", "Casa e arredamento"),                         # mobili
+    ("47.3", "Trasporti"),         # carburanti
+    ("47.7", "Shopping"), ("47.5", "Shopping"), ("47.6", "Shopping"),
+    ("47.8", "Shopping"), ("47.9", "Shopping"), ("47.1", "Shopping"), ("47.", "Shopping"),
     ("56.", "Bar e ristoranti"),   # ristorazione, bar
     ("55.", "Viaggi"),             # alloggio
     ("49.", "Trasporti"), ("50.", "Trasporti"), ("51.", "Trasporti"),
@@ -748,10 +752,10 @@ def _word(names: str) -> str:
 # Chains whose name alone settles the category: no search, no ATECO, same answer
 # every month. Checked before the generic trade words below.
 CHAIN_RULES = [
-    (r"conad|lidl|esselunga|carrefour|(?<!s)coop\b|eurospin|famila|unisuper|gabrielli|"
+    (r"conad|lidl|esselunga|carrefour|(?<!s)coop\b|eurospin|famila|unisuper|gabrielli|tigros|"
      + _word("penny|pam|bennet|iper|ipermercat[oi]|in'?s|sigma|todis|aldi|sisa|cecchi|pim"),
      "Spesa"),
-    (r"\bq8|tamoil|repsol|totalerg|tigros|distributore|" + _word("eni|esso|ip|api"), "Trasporti"),
+    (r"\bq8|tamoil|repsol|totalerg|distributore|" + _word("eni|esso|ip|api"), "Trasporti"),
     (r"trenitalia|flixbus|itabus|busitalia|free now|taxi|"
      + _word("italo|italotreno|atac|uber|ubereats"), "Trasporti"),
     (r"mcdonald|burger king|kfc|pizza hut|roadhouse|old wild west|wagamama", "Bar e ristoranti"),
@@ -767,7 +771,8 @@ CHAIN_RULES = [
 
 LITERAL_RULES = [
     (r"paga in \d+ rate|pagamento rateale|klarna|scalapay|soisy|affirm", "Pagamenti a rate"),
-    (r"ferramenta|\bbrico|fai da te", "Shopping"),
+    (r"ferramenta", "Shopping"),
+    (r"\bbrico|fai da te", "Casa e arredamento"),
     (r"tabaccheria|tabacchi|tobacco|smoking|sigarette", "Smoking"),
     (r"farmacia|parafarmacia", "Salute"),
     (r"panificio|forno|pasticceria|gelateria|\bgelato", "Bar e ristoranti"),

@@ -81,6 +81,21 @@ class Latest(Sandbox):
     def test_no_brief_at_all_is_a_failure(self):
         self.assertFails(self.run_script("brief-latest.sh"), "not today")
 
+    def test_jobs_that_cannot_be_read_are_a_failure(self):
+        self.brief("new.md", "## Response\nDue impegni.\n")
+        jobs = self.home / "cron" / "jobs.json"
+        for content in (None, "", "{", "null", '{"jobs": null}', '{"jobs": ["x"]}'):
+            with self.subTest(content):
+                jobs.unlink() if content is None else jobs.write_text(content)
+                self.assertFails(self.run_script("brief-latest.sh"), f"cannot read {jobs}")
+
+    def test_no_morning_brief_among_the_jobs_is_a_failure(self):
+        for jobs in ([], [{"id": "j1", "name": "brief-voice"}], [{"name": "morning-brief"}]):
+            for content in (jobs, {"jobs": jobs}):
+                with self.subTest(content):
+                    (self.home / "cron" / "jobs.json").write_text(json.dumps(content))
+                    self.assertFails(self.run_script("brief-latest.sh"), "no job called morning-brief")
+
     def test_failed_run_of_today_is_a_failure(self):
         self.brief("new.md", "## Prompt\nx\n## Error\nboom\n")
         self.assertFails(self.run_script("brief-latest.sh"), "no response")
