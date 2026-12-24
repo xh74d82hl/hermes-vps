@@ -91,11 +91,11 @@ class LedgerCase(unittest.TestCase):
         self.ledger.connect(self.db).close()
 
     def statement(self, start, end, summary, sid="s1", reconciled=1, partial=0):
-        """summary: {product: (opening, closing)}; None stores a statement without it."""
+        """summary: {product: (opening, out, into, closing)}, as the PDF prints it, or None."""
         text = None
         if summary is not None:
-            text = json.dumps({p: {"opening": o, "out": max(o - c, 0), "into": max(c - o, 0),
-                                   "closing": c} for p, (o, c) in summary.items()})
+            text = json.dumps({p: dict(zip(("opening", "out", "into", "closing"), v))
+                               for p, v in summary.items()})
             for product in summary:
                 self.sql("INSERT INTO product_cover VALUES (?,?) ON CONFLICT(product) DO UPDATE"
                          " SET covered_until=MAX(covered_until, excluded.covered_until)",
@@ -236,7 +236,8 @@ class HealthyMonth(LedgerCase):
     def setUp(self):
         super().setUp()
         self.new_db()
-        self.statement("2030-01-01", "2030-01-31", {"conto": (100, 270), "deposito": (500, 520)})
+        self.statement("2030-01-01", "2030-01-31",
+                       {"conto": (100, 80, 250, 270), "deposito": (500, 0, 20, 520)})
         self.stmt_row("s1", "conto", "2030-01-05", 250.0, "Ditta Prova", bucket="income")
         self.stmt_row("s2", "conto", "2030-01-12", -50.0)
         self.stmt_row("s3", "conto", "2030-01-20", -30.0, "Calzature Prova")
@@ -300,6 +301,72 @@ class CheckTest(HealthyMonth):
         out = self.ok("check")
         self.assertIn("conto: non verificabile, saldo del 2030-02-03", out)
         self.assertIn("archivio: quadra", out)
+
+
+class ReconcileTest(HealthyMonth):
+    def flag(self, month="2030-01"):
+        """Run reconcile, then read the month the way the user does."""
+        self.evidence = json.loads(self.ok("reconcile"))
+        lines = [l for l in self.ok("periods").splitlines() if l.startswith(month)]
+        self.assertEqual(len(lines), 1, lines)
+        return lines[0]
+
+    def test_a_healthy_month_is_reconciled(self):
+        line = self.flag()
+        self.assertIn(" riconciliato", line)
+        self.assertNotIn("NON", line)
+
+    def test_a_row_lost_later_takes_the_flag_back(self):
+        self.flag()
+        self.sql("DELETE FROM fact_stmt WHERE id='s3:conto'")
+        line = self.flag()
+        self.assertIn("NON riconciliato", line)
+        self.assertIn("differenza +30.00", line)
+
+    def test_a_wrong_balance_takes_the_flag_back(self):
+        self.flag()
+        self.sql("UPDATE account SET balance=200 WHERE kind='CACC'")
+        line = self.flag()
+        self.assertIn("NON riconciliato", line)
+        self.assertIn("catena 245.00 contro saldo 200.00", line)
+
+    def test_no_real_balance_means_not_verifiable(self):
+        for change in ("UPDATE account SET balance=NULL WHERE kind='CACC'",
+                       "DELETE FROM account WHERE kind='CACC'",
+                       "DELETE FROM account"):
+            with self.subTest(change):
+                self.sql(change)
+                line = self.flag()
+                self.assertIn("NON riconciliato", line)
+                self.assertIn("non verificabile", line)
+
+    def test_a_statement_without_summary_is_not_verifiable(self):
+        self.statement("2029-12-01", "2029-12-31", None, sid="s0")
+        self.assertIn("non verificabile", self.flag("2029-12"))
+
+    def test_a_file_that_does_not_add_up_cannot_give_a_reconciled_month(self):
+        self.sql("UPDATE statement SET reconciled=0")
+        self.assertIn("NON riconciliato", self.flag())
+
+    def test_every_statement_of_the_month_must_hold(self):
+        # two halves: the second one is fine, the first one printed 10 less going out
+        self.sql("DELETE FROM statement")
+        self.statement("2030-01-01", "2030-01-15", {"conto": (100, 40, 250, 310)}, sid="h1")
+        self.statement("2030-01-16", "2030-01-31", {"conto": (300, 30, 0, 270)}, sid="h2")
+        line = self.flag()
+        self.assertIn("NON riconciliato", line)
+        self.assertIn("in archivio 50.00/250.00, l'estratto dice 40.00/250.00", line)
+
+    def test_a_partial_statement_replaced_by_the_whole_month_does_not_count(self):
+        # taken on the 12th before a later purchase of the same day
+        self.statement("2030-01-01", "2030-01-12", {"conto": (100, 40, 250, 310)}, sid="p1",
+                       partial=1)
+        self.assertNotIn("NON", self.flag())
+
+    def test_the_two_balance_figures_use_the_same_rows(self):
+        self.flag()
+        self.assertEqual(self.evidence[0]["balance_if_chain_holds"],
+                         {"conto": 245.0, "deposito": 520.0})
 
 
 if __name__ == "__main__":

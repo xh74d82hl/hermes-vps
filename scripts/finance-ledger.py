@@ -1352,15 +1352,27 @@ def reconcile(conn: sqlite3.Connection, days: int = 2) -> list[dict]:
     The statement cannot know about rows pulled later, so totals will differ and that is
     not an error. What matters: (a) each API-only row is either new or a duplicate of a
     statement row under a different name/date, and (b) the balance chain still closes.
-    This returns the evidence; the pairing decisions are the agent's job.
+    This returns the evidence; the pairing decisions are the agent's job. It also writes
+    the month flag, both ways: 1 only when every statement of the month holds.
     """
     out = []
-    for st in conn.execute(
-            "SELECT id, period_start, period_end, summary FROM statement"
-            " WHERE summary IS NOT NULL ORDER BY period_end"):
+    verdicts: dict[str, list[str]] = defaultdict(list)    # month -> what is wrong, "" if nothing
+    statements = [dict(r) for r in conn.execute(
+        "SELECT id, period_start, period_end, reconciled, summary FROM statement"
+        " WHERE period_start <> '' ORDER BY period_end")]
+    for st in statements:
+        month = st["period_start"][:7]
+        # a partial statement inside a wider one of the same month: the wider one decides
+        replaced = any(o["summary"] and o["period_start"][:7] == month
+                       and o["period_start"] <= st["period_start"]
+                       and o["period_end"] >= st["period_end"]
+                       and (o["period_start"], o["period_end"])
+                       != (st["period_start"], st["period_end"]) for o in statements)
         try:
             summary = json.loads(st["summary"])
         except (TypeError, ValueError):
+            if not replaced:
+                verdicts[month].append("non verificabile: riepilogo dell'estratto non salvato")
             continue
         extra = [dict(r) for r in conn.execute(
             "SELECT id, product, date, amount, merchant_raw, bank_status FROM txn"
@@ -1388,43 +1400,24 @@ def reconcile(conn: sqlite3.Connection, days: int = 2) -> list[dict]:
         unmatched = [r for r in extra if r["id"] not in paired]
 
         # the balance chain is the real referee: statement closing + later movements
-        balance_ok = {}
-        for product, exp in summary.items():
-            if product == "totale":
-                continue
-            closing = exp.get("closing")
-            if closing is None:
-                continue
-            moved = conn.execute(
-                "SELECT COALESCE(SUM(amount),0) FROM txn WHERE product=? AND date > ? AND bucket<>'duplicate'",
-                (product, st["period_end"])).fetchone()[0]
-            balance_ok[product] = round(float(closing) + moved, 2)
-        chain_ok = True
-        for product in summary:
-            if product == "totale":
-                continue
-            closing = summary[product].get("closing")
-            if closing is None:
-                continue
-            moved = conn.execute(
-                "SELECT COALESCE(SUM(amount),0) FROM txn WHERE product=? AND bucket<>'duplicate'"
-                " AND (date > ? OR (date = ? AND statement_id='bank'))",
-                (product, st["period_end"], st["period_end"])).fetchone()[0]
-            chain = round(float(closing) + moved, 2)
-            actual = conn.execute(
-                "SELECT balance FROM account WHERE kind=?",
-                ("CACC" if product == "conto" else "SVGS" if product == "deposito" else "",)
-            ).fetchone()
-            if actual and abs(chain - float(actual[0])) > 0.02:
-                chain_ok = False
-        if chain_ok:
-            mark_period(conn, st["period_start"][:7], True, "saldo",
-                        f"catena dei saldi verificata al {date.today().isoformat()}")
+        chain = chain_check(conn, summary, st["period_end"])
+        problems = list(dict.fromkeys(archive_check(conn, st)["problems"] + chain["problems"]))
+        if not st["reconciled"]:
+            problems.insert(0, "l'estratto stesso non quadra")
+        if not problems and not chain["compared"]:
+            problems = ["non verificabile: nessun saldo reale della banca da confrontare"]
+        if not replaced:
+            verdicts[month].append("; ".join(problems))
         out.append({"period": f"{st['period_start']}..{st['period_end']}",
                     "extra_from_bank": len(extra),
                     "likely_duplicates": candidates,
                     "unmatched": unmatched,
-                    "balance_if_chain_holds": balance_ok})
+                    "balance_if_chain_holds": chain["chains"],
+                    "problems": problems, "notes": chain["notes"]})
+    for month, found in verdicts.items():
+        wrong = "; ".join(v for v in found if v)
+        mark_period(conn, month, not wrong, "saldo",
+                    wrong or f"catena dei saldi verificata al {date.today().isoformat()}")
     return out
 
 
