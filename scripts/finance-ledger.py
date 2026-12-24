@@ -561,6 +561,10 @@ def ingest(conn: sqlite3.Connection, pdf: Path) -> dict:
         # both legs of an internal transfer carry the same UUID, so the product is part of the key
         txid = (f"{row.uuid}:{row.product}" if row.uuid else hashlib.sha1(
             f"{row.product}|{row.date}|{amount}|{key}|{balance_after}".encode()).hexdigest())
+        # an older parser glued page text to some ids: that row is this same movement
+        stored = conn.execute("SELECT id FROM fact_stmt WHERE product=? AND substr(id,1,36)=?",
+                              (row.product, row.uuid)).fetchone()
+        txid = stored["id"] if stored else txid
         known = conn.execute("SELECT category FROM merchant WHERE key=?", (key,)).fetchone()
         category = known["category"] if known else contract_category(bucket)
         cur = conn.execute(

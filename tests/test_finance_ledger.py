@@ -679,7 +679,9 @@ Data            Descrizione          Denaro in uscita    Denaro in entrata    Sa
 """
 
 
-class IngestTest(LedgerCase):
+class PdfCase(LedgerCase):
+    """Real parser, fake `pdftotext`: a "PDF" here is its own text."""
+
     def setUp(self):
         super().setUp()
         tools = self.home / "bin"
@@ -691,15 +693,38 @@ class IngestTest(LedgerCase):
         self.addCleanup(path.stop)
         self.pdf = self.home / "estratto.pdf"
 
-    def ingest(self, summary):
-        self.pdf.write_text(STATEMENT.format(summary=summary), encoding="utf-8")
+    def ingest_text(self, text):
+        self.pdf.write_text(text, encoding="utf-8")
         return json.loads(self.ok("ingest", self.pdf))[0]
+
+
+# What an older parser left behind the UUID: the page text that followed it, colons included.
+GLUED = " Segnala carta: scansiona il codice. Cambio 1,00 € = 1,08 $ Pagina 3 di 9 100% _"
+
+
+class IngestTest(PdfCase):
+    def ingest(self, summary):
+        return self.ingest_text(STATEMENT.format(summary=summary))
 
     def test_a_complete_statement_reconciles(self):
         result = self.ingest("Pocket personali e di gruppo  0,00 €  0,00 €  45,00 €  45,00 €")
         self.assertEqual((result["reconciled"], result["rows"], result["problems"]),
                          (True, 5, []))
         self.assertTrue(result["archive"]["ok"])
+
+    def test_a_row_stored_with_text_glued_to_its_id_is_already_there(self):
+        self.new_db()
+        self.stmt_row("00000000-0000-4000-8000-000000000004" + GLUED, "pocket", "2030-01-08",
+                      40.0, "Pocket Prova", bucket="internal", sid="s0")
+        # the other leg of a transfer has the same UUID and is another row
+        self.stmt_row("00000000-0000-4000-8000-000000000005" + GLUED, "conto", "2029-12-31",
+                      -5.0, "Pocket Prova", bucket="internal", sid="s0")
+        result = self.ingest("Pocket personali e di gruppo  0,00 €  0,00 €  45,00 €  45,00 €")
+        self.assertEqual((result["reconciled"], result["rows"], result["already_present"]),
+                         (True, 4, 1))
+        self.assertTrue(result["archive"]["ok"], result["archive"])
+        self.assertEqual(self.sql("SELECT amount FROM txn WHERE product='pocket' ORDER BY amount"),
+                         [(5.0,), (40.0,)])
 
     def test_a_product_missing_from_the_summary_is_a_problem(self):
         result = self.ingest("")
