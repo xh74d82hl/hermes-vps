@@ -1,5 +1,9 @@
 """backup-check.sh: silent when every byte can be read, and it never prints a credential."""
 
+import os
+import signal
+import subprocess
+import time
 import unittest
 
 from monitoring import sandbox
@@ -10,9 +14,11 @@ SECRETS = {"RESTIC_PASSWORD": "correct horse battery", "AWS_ACCESS_KEY_ID": "003
 RESTIC = sandbox.RESTIC + """printf '%s\\n' "$HOME" "$RESTIC_PASSWORD" "$AWS_SECRET_ACCESS_KEY" > "$LOG/environment"
 [ -z "${NOISE:-}" ] || seq -f 'pack %g ok' "$NOISE"
 echo "using temporary cache"
+[ -z "${RESTIC_SLEEP:-}" ] || { echo "read all data as $AWS_ACCESS_KEY_ID"; touch "$LOG/reading"; sleep "$RESTIC_SLEEP"; }
 [ "${RESTIC_RC:-0}" = 0 ] || printf '%s\\n' "$SAYS" >&2
 exit "${RESTIC_RC:-0}"
 """
+EARLIER = "1893456000\n"
 
 
 class BackupCheckTest(unittest.TestCase):
@@ -21,6 +27,9 @@ class BackupCheckTest(unittest.TestCase):
         self.addCleanup(self.box.close)
         self.box.stub("restic", RESTIC)
         self.credentials(RESTIC_REPOSITORY="s3:https://s3.invalid/bucket/hermes")
+        self.state = self.box.root / "var/lib/hermes-backup-check"
+        self.state.mkdir(parents=True)
+        self.last_good = self.state / "last-good"
         self.script = self.box.script("backup-check.sh")
 
     def credentials(self, **extra) -> None:
@@ -72,10 +81,12 @@ class BackupCheckTest(unittest.TestCase):
         self.assertIn("bad ***", said)
 
     def test_credentials_inside_the_repository_address(self):
-        self.credentials(RESTIC_REPOSITORY="rest:https://owner:hunter2@backup.invalid/hermes")
-        said = self.failure(says="Fatal: unable to open rest:https://owner:hunter2@backup.invalid/hermes: EOF")
-        self.assertNotIn("hunter2", said)
-        self.assertIn("backup.invalid/hermes: EOF", said)
+        for password in ("hunter2", "hun@ter2", "@hunter2@"):
+            with self.subTest(password=password):
+                address = f"rest:https://owner:{password}@backup.invalid/hermes"
+                self.credentials(RESTIC_REPOSITORY=address)
+                said = self.failure(says=f"Fatal: unable to open {address}: EOF, mail a@b.invalid")
+                self.assertIn("open rest:https://***@backup.invalid/hermes: EOF, mail a@b.invalid", said)
 
     def test_a_short_harmless_value_does_not_garble_the_message(self):
         self.credentials(RESTIC_EXTRA_ARGS="", RESTIC_COMPRESSION="s")
@@ -87,6 +98,40 @@ class BackupCheckTest(unittest.TestCase):
         self.assertEqual(run.returncode, 1)
         self.assertIn("hermes-backup.env", run.stderr)
         self.assertEqual(self.box.log("restic"), "")
+
+    def test_remembers_when_the_last_good_run_ended(self):
+        before = int(time.time())
+        self.box.run(self.script)
+        good = self.last_good.read_text()
+        self.assertRegex(good, r"^\d+\n$")
+        self.assertTrue(before <= int(good) <= time.time())
+        self.last_good.write_text(EARLIER)
+        self.failure()
+        self.assertEqual(self.last_good.read_text(), EARLIER)
+
+    @unittest.skipIf(os.getuid() == 0, "root writes everywhere")
+    def test_a_good_run_that_cannot_be_recorded_is_a_failure(self):
+        self.state.chmod(0o500)
+        run = self.box.run(self.script)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertNotEqual(run.stderr, "")
+
+    def test_stopped_by_the_time_limit_it_says_how_far_it_got(self):
+        self.last_good.write_text(EARLIER)
+        with (self.box.root / "log/stderr").open("w") as stderr:
+            proc = subprocess.Popen(["bash", str(self.script)], env={**self.box.env, "RESTIC_SLEEP": "30"},
+                                    stdout=subprocess.DEVNULL, stderr=stderr, start_new_session=True)
+        for _ in range(100):
+            if (self.box.root / "log/reading").exists():
+                break
+            time.sleep(0.05)
+        os.killpg(proc.pid, signal.SIGTERM)  # systemd signals the whole cgroup
+        self.assertNotEqual(proc.wait(timeout=20), 0)
+        said = self.box.log("stderr")
+        self.assertIn("time limit", said)
+        self.assertIn("using temporary cache\nread all data as ***\n", said)
+        self.assertNotIn(SECRETS["AWS_ACCESS_KEY_ID"], said)
+        self.assertEqual(self.last_good.read_text(), EARLIER)
 
 
 if __name__ == "__main__":

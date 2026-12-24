@@ -23,10 +23,19 @@ class JobUnitsTest(unittest.TestCase):
             with self.subTest(unit=name):
                 self.assertRegex(text, r"(?m)^OnFailure=hermes-alert@%n\.service$")
 
-    def test_only_root_reads_what_the_gateway_watch_remembers(self):
-        text = self.units["hermes-gateway-watch.service"]
-        self.assertRegex(text, r"(?m)^StateDirectory=hermes-gateway-watch$")
-        self.assertRegex(text, r"(?m)^StateDirectoryMode=0700$")
+    def test_only_root_reads_what_a_job_remembers(self):
+        for name in ("hermes-gateway-watch", "hermes-backup-check"):
+            with self.subTest(name):
+                text = self.units[f"{name}.service"]
+                self.assertRegex(text, rf"(?m)^StateDirectory={name}$")
+                self.assertRegex(text, r"(?m)^StateDirectoryMode=0700$")
+
+    def test_no_backup_check_on_a_box_without_backups(self):
+        conditions = [line.partition("=")[2] for line in self.units["hermes-backup-check.service"].splitlines()
+                      if line.startswith("ConditionPathExists=")]
+        self.assertEqual(len(conditions), 1)
+        script = (REPO / "scripts/backup-check.sh").read_text(encoding="utf-8")
+        self.assertIn(f'ENVF="{conditions[0]}"', script)
 
 
 if __name__ == "__main__":

@@ -3,12 +3,17 @@ Description=Hermes backup check (reads the whole repository)
 Wants=network-online.target
 After=network-online.target
 OnFailure=hermes-alert@%n.service
+# install-ops.sh enables the timer on every box; without backups there is nothing to check.
+ConditionPathExists=/etc/hermes-backup.env
 
 [Service]
 Type=oneshot
 # oneshot has no start timeout by default: a hang would never fail, so never alert.
 # Up to 15 minutes go to waiting for a running backup, the rest is a download of some 400 MB.
 TimeoutStartSec=1h
+# When the last good run ended, and what restic said in the last one. Root only.
+StateDirectory=hermes-backup-check
+StateDirectoryMode=0700
 ExecStart=/usr/local/sbin/hermes-backup-check
 Nice=10
 IOSchedulingClass=idle

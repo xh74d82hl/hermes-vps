@@ -20,6 +20,12 @@ job() { # name of a timer and its service, installer
     && ok "$1.timer enabled" || warn "$1.timer not enabled (run scripts/$2)"
   systemctl is-failed --quiet "$1.service" 2>/dev/null && bad "last $1 run failed"
 }
+days_since() { # file, field with a time in seconds: whole days since then; fails when there is none
+  local since
+  since="$(awk -v field="$2" 'NR == 1 { print $field }' "$1" 2>/dev/null)"
+  case "$since" in ''|*[!0-9]*) return 1 ;; esac
+  echo $(( ( $(date +%s) - since ) / 86400 ))
+}
 
 as_agent() { sudo -iu "$AGENT_USER" env HOME="$AGENT_HOME" XDG_RUNTIME_DIR="/run/user/$AGENT_UID" PATH="$AGENT_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" bash -lc "$*"; }
 
@@ -240,6 +246,10 @@ print(int((datetime.datetime.now(datetime.timezone.utc) - t).total_seconds() // 
     esac
   fi
   job hermes-backup-check install-ops.sh
+  if ! DAYS="$(days_since /var/lib/hermes-backup-check/last-good 1)"; then
+    warn "whole repository never verified (run: systemctl start hermes-backup-check.service)"
+  elif [ "$DAYS" -ge 35 ]; then warn "whole repository last verified $DAYS day(s) ago (expected every month)"
+  else ok "whole repository verified $DAYS day(s) ago"; fi
 ;;
   *) warn "no backup timer (run scripts/setup-backup.sh)" ;;
 esac

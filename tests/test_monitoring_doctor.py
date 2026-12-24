@@ -54,6 +54,7 @@ esac
         self.sshd()
         self.f2b_log((0, F2B_START))
         self.reminders()
+        self.verified(days=1)
         self.script = box.script("doctor.sh")
 
     # --- fixtures
@@ -61,6 +62,9 @@ esac
     def sshd(self, root="no", password="no", kbd="no") -> None:
         out = SSHD.format(root=root, password=password, kbd=kbd)
         self.box.stub("sshd", f'#!/bin/bash\n[ "$1" = -T ] && printf "%s" "{out}"\n')
+
+    def verified(self, days: float) -> None:
+        self.box.write("var/lib/hermes-backup-check/last-good", f"{int(time.time() - days * 86400)}\n")
 
     def f2b_log(self, *lines: tuple[int, str], name: str = "fail2ban.log") -> None:
         """lines: seconds from the service start, text. A .gz name is written compressed."""
@@ -242,6 +246,23 @@ esac
         out = self.doctor(DISABLED="hermes-backup-check.timer")
         self.assertIn("  WARN  hermes-backup-check.timer not enabled (run scripts/install-ops.sh)", out)
         self.assertOneFail("last hermes-backup-check run failed", FAILED="hermes-backup-check.service")
+
+    def test_age_of_the_last_full_check(self):
+        for days, line in ((0.5, "  OK    whole repository verified 0 day(s) ago"),
+                           (34.9, "  OK    whole repository verified 34 day(s) ago"),
+                           (35.1, "  WARN  whole repository last verified 35 day(s) ago")):
+            with self.subTest(days=days):
+                self.verified(days)
+                self.assertIn(line, self.doctor())
+
+    def test_no_full_check_yet(self):
+        last_good = self.box.root / "var/lib/hermes-backup-check/last-good"
+        for name, text in {"cut short": "", "not a time": "soon\n", "missing": None}.items():
+            with self.subTest(name):
+                last_good.unlink() if text is None else last_good.write_text(text)
+                self.assertIn("  WARN  whole repository never verified "
+                              "(run: systemctl start hermes-backup-check.service)", self.doctor())
+        self.assertNotIn("whole repository", self.doctor(TIMERS=""))  # no backups here, nothing to verify
 
     def test_the_check_timer_is_not_mistaken_for_the_backup(self):
         out = self.doctor(TIMERS="hermes-backup-check.timer")
