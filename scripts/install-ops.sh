@@ -35,6 +35,6 @@ cat <<'EOF'
 
 Test now (each sends one Telegram message):
   sudo systemctl start hermes-health.service
-  sudo systemctl start hermes-resource-guard.service   # silent unless a threshold is crossed
+  sudo systemctl start hermes-guard.service   # silent unless a threshold is crossed
   sudo systemctl start hermes-drill.service
 EOF

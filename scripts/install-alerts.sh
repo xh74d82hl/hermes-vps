@@ -41,6 +41,5 @@ cat <<EOF
 Next:
  1. sudo nano /etc/hermes-alert.env      # bot token + your chat id
  2. send a test alert:  sudo hermes-alert hermes-backup.service
- 3. test the real path: sudo systemd-run --unit=alert-test \\
-       --property=OnFailure=hermes-alert@%n.service /bin/false
+ 3. test the real path with a unit that fails: SETUP.md section 11, step 4
 EOF
