@@ -297,8 +297,8 @@ agent ask, the API lets Google answer.
    $GAPI drive search "name contains 'Note:'" --raw-query
    ```
 
-The due date is `YYYY-MM-DD`; Tasks alerts on that date, so anything needing a specific hour
-belongs in a calendar event. Notes are ordinary Google Docs, titled `Note: ...` so a search finds
+The due date is `YYYY-MM-DD`; Tasks keeps no hour, so anything that must ring at one is a reminder
+(§9). Notes are ordinary Google Docs, titled `Note: ...` so a search finds
 them. Google Keep has no API for personal accounts and cannot be used.
 
 The `drive.file` scope only exposes files the agent created itself, so a search never finds your

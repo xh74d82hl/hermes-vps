@@ -27,7 +27,7 @@ the box, and wins over the general text of this skill.
 ## References
 
 - `references/gmail-search-syntax.md` — Gmail search operators (is:unread, from:, newer_than:, etc.)
-- `references/daily-brief.md` — daily/morning brief procedure: schedule + conflicts + meeting prep + urgent mail from Gmail and Calendar. Load it when the user asks for a morning brief, meeting preparation, or "what's on my calendar and what email needs attention."
+- `references/daily-brief.md` — morning brief procedure: the day's agenda + mail that needs attention. Load it when the user asks for a morning brief or "what's on my calendar and what email needs attention."
 - `references/oauth-publishing.md` — move a Google OAuth app from Testing to Production and reauthorize safely when testing refresh tokens expire.
 
 ## Scripts
@@ -291,12 +291,12 @@ $GAPI docs append DOC_ID --text "Additional content to append"
 $GAPI docs append DOC_ID --tab TAB_ID --text "..."   # --tab required when the Doc has multiple tabs
 ```
 
-### Tasks (reminders)
+### Tasks (to-dos)
 
 Google Tasks is the API-backed reminder list: it appears in the Tasks app and in the Calendar
-side panel. For a "remind me" request that has a time, load the `reminders` skill instead: the
-Tasks API stores the date only and cannot ring at 15:30. Create a Task directly here only when
-you want a plain date-level to-do outside that flow.
+side panel. A "remind me" request belongs to the `reminders` skill, always when it has an hour: the
+Tasks API stores the date only and cannot ring at 15:30. Create a Task here only for a plain to-do
+that does not have to ring.
 
 ```bash
 $GAPI tasks lists                                   # lists (id + title)
@@ -308,9 +308,8 @@ $GAPI tasks update TASK_ID --due 2026-11-02 --notes "moved"
 $GAPI tasks delete TASK_ID
 ```
 
-`--due` takes `YYYY-MM-DD` (stored as midnight UTC) or a full RFC3339 timestamp. Google Tasks has
-no separate alert time: it notifies on the due date. When a specific hour matters, create a
-Calendar event with a reminder instead.
+`--due` takes `YYYY-MM-DD` (stored as midnight UTC) or a full RFC3339 timestamp. Google Tasks keeps
+only the date.
 
 ### Notes
 
@@ -360,8 +359,8 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 6. **Prefer `google_api.py` over raw REST** — it already base64url-decodes MIME bodies and strips HTML to text. Raw `curl` against the Gmail API forces manual decoding/parsing and is slower and error-prone.
 7. **Know what is refused before promising it** — see *What this installation may do*. If a call fails with `403 Insufficient Permission`, tell the user plainly instead of retrying or failing mid-action.
 8. **For "latest issue of newsletter X"** — search by sender (`from:`) rather than subject keywords (multi-word unquoted queries match broadly; quoted phrases return nothing unless an exact contiguous substring). Take the newest result and read it with `gmail get`; newsletter bodies are long — summarize rather than dumping.
-9. **Reminders**: "remind me to X" → `tasks create --due ...`; if the hour matters, a
-   Calendar event with a reminder. Never claim you set a Keep reminder.
+9. **Reminders**: "remind me to X" → load the `reminders` skill, which also makes the Calendar or
+   Tasks copy. Do not create that copy yourself. Never claim you set a Keep reminder.
 
 
 ## Troubleshooting

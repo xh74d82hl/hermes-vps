@@ -225,5 +225,16 @@ class Scopes(unittest.TestCase):
             self.assertIn(f"{api} API", step)
 
 
+class Reminders(unittest.TestCase):
+    def test_a_request_with_an_hour_goes_to_the_reminders_skill(self):
+        text = (SKILL / "SKILL.md").read_text()
+        rule = re.search(r"^9\. .*(?:\n   .*)*", text, re.M)[0]
+        tasks = text.split("### Tasks")[1].split("### ")[0]
+        for name, part_of_it in {"rule 9": rule, "tasks": tasks}.items():
+            with self.subTest(name):
+                self.assertIn("`reminders` skill", part_of_it)
+                self.assertNotRegex(part_of_it, r"(?i)calendar\s+event with a reminder")
+
+
 if __name__ == "__main__":
     unittest.main()
