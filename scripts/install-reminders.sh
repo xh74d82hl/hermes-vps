@@ -25,6 +25,9 @@ cd /
 
 log() { printf '\n==> %s\n' "$*"; }
 
+log "Checking the skills for edits made on the box"
+bash "$HERE/scripts/install-skill-guard.sh" "$OUT/.hermes/skills/productivity" reminders voice-brief
+
 log "CLI"
 install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT/.hermes/scripts"
 install -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
