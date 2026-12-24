@@ -1767,12 +1767,19 @@ def report(conn: sqlite3.Connection, out: Path, month: str = "") -> dict:
         " JOIN merchant m ON m.key=t.merchant_key WHERE t.bucket='purchase'"
         + mw.replace("date", "t.date") + " GROUP BY m.key ORDER BY v DESC LIMIT 8", ma).fetchall()
     statements = s["statements"]
+    # the average divides by the days the data covers: every statement, whatever month it
+    # starts in, then the feed from there to its last sync
+    spans = [(r["period_start"], r["period_end"]) for r in conn.execute(
+        "SELECT period_start, period_end FROM statement WHERE period_start<>'' AND period_end<>''")]
+    first, last = conn.execute("SELECT MIN(date), MAX(date) FROM fact_feed").fetchone()
+    synced = conn.execute("SELECT MAX(substr(updated_at,1,10)) FROM account").fetchone()[0]
+    starts = [d for d in (first, max((b for _, b in spans), default=None)) if d]
+    if starts and (last or synced):
+        spans.append((min(starts), max(last or "", synced or "")))
     covered: set[date] = set()
-    for st in statements:
-        if st["period_start"] and st["period_end"]:
-            a = date.fromisoformat(st["period_start"])
-            b = date.fromisoformat(st["period_end"])
-            covered.update(a + timedelta(days=i) for i in range(max((b - a).days + 1, 0)))
+    for start, end in spans:
+        a, b = date.fromisoformat(start), min(date.fromisoformat(end), date.today())
+        covered.update(a + timedelta(days=i) for i in range(max((b - a).days + 1, 0)))
     if month:
         covered = {d for d in covered if d.strftime("%Y-%m") == month}
     days = len(covered)
@@ -1804,7 +1811,7 @@ def report(conn: sqlite3.Connection, out: Path, month: str = "") -> dict:
          f"<div class='hint'>esclusi trasferimenti e movimenti interni</div></div>",
          f"<div class='kpi'><div class='label'>Media al giorno</div>"
          f"<div class='value'>{money(per_day)}</div>"
-         f"<div class='hint'>su {days} giorni di estratto</div></div>",
+         f"<div class='hint'>su {days} giorni coperti dai dati</div></div>",
          f"<div class='kpi'><div class='label'>Entrate</div>"
          f"<div class='value'>{money(s['income'])}</div>"
          f"<div class='hint'>stipendi e accrediti</div></div>",

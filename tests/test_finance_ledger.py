@@ -498,5 +498,52 @@ class ConsentTest(BankCase):
             self.assertEqual(json.loads(self.ok("bank-sync"))["days_left"], 5)
 
 
+class ReportTest(LedgerCase):
+    def setUp(self):
+        super().setUp()
+        self.new_db()
+
+    def page(self, name="dashboard.html"):
+        return (self.dir / name).read_text(encoding="utf-8")
+
+    def average(self, name="dashboard.html"):
+        """(amount, days) as printed in the "Media al giorno" box."""
+        box = self.page(name).split("Media al giorno")[1]
+        amount = re.search(r"€ ([\d.,]+)", box).group(1)
+        return amount, int(re.search(r"su (\d+) giorni", box).group(1))
+
+    def test_average_counts_the_days_only_the_feed_covers(self):
+        # a 3-day statement, then the feed up to the 20th: 200 over 20 days, not over 3
+        self.statement("2030-03-01", "2030-03-03", {"conto": (300, 20, 0, 280)}, partial=1)
+        self.stmt_row("a", "conto", "2030-03-02", -20.0)
+        self.feed_row("b", "conto", "2030-03-10", -180.0, "Libri Prova")
+        self.account("CACC", 100.0, updated="2030-03-20T08:30:00+01:00")
+        self.ok("report")
+        self.assertEqual(self.average(), ("10,00", 20))
+        self.assertEqual(self.average("dashboard-2030-03.html"), ("10,00", 20))
+
+    def test_average_per_month_uses_that_month_only(self):
+        self.statement("2030-01-31", "2030-02-02", {"conto": (300, 28, 0, 272)}, partial=1)
+        self.stmt_row("a", "conto", "2030-02-01", -28.0)
+        self.feed_row("b", "conto", "2030-03-05", -50.0, "Libri Prova")
+        self.account("CACC", 100.0, updated="2030-03-10T08:30:00+01:00")
+        self.ok("report")
+        self.assertEqual(self.average("dashboard-2030-02.html"), ("1,00", 28))
+        self.assertEqual(self.average("dashboard-2030-03.html"), ("5,00", 10))
+        self.assertEqual(self.average(), ("2,00", 39))      # 31/1 to 10/3
+
+    def test_average_never_counts_days_to_come(self):
+        self.statement("2030-03-01", "2030-03-31", {"conto": (300, 20, 0, 280)})
+        self.stmt_row("a", "conto", "2030-03-02", -20.0)
+        self.feed_row("b", "conto", "2030-04-02", -180.0, "Libri Prova")      # value date ahead
+        self.ok("report")
+        self.assertEqual(self.average("dashboard-2030-03.html"), ("1,00", 20))
+
+    def test_average_with_statements_only(self):
+        self.statement("2030-01-01", "2030-01-10", {"conto": (300, 20, 0, 280)}, partial=1)
+        self.stmt_row("a", "conto", "2030-01-02", -20.0)
+        self.ok("report")
+        self.assertEqual(self.average(), ("2,00", 10))
+
 if __name__ == "__main__":
     unittest.main()
