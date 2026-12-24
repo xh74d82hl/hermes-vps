@@ -9,12 +9,28 @@ import unittest
 from monitoring.sandbox import Sandbox
 
 START = datetime.datetime(2030, 3, 5, 14, 5, tzinfo=datetime.timezone.utc)
-UP = {"gateway_state": "running", "platforms": {"telegram": {"state": "connected"}}}
-CUT_OFF = {"gateway_state": "running", "platforms": {"telegram": {"state": "retrying"}}}
+PID = 42
+
+
+def state(telegram="connected", age=0, writer=PID, zone=datetime.timezone.utc, **top):
+    """gateway_state.json as the running gateway writes it, stamped `age` seconds before the check."""
+    return lambda now: {
+        "gateway_state": "running", "pid": PID,
+        "updated_at": (now - datetime.timedelta(seconds=age)).astimezone(zone).isoformat(),
+        "platforms": {"telegram": {"state": telegram, "writer_pid": writer}}, **top}
+
+
+def without(key, file):
+    return lambda now: {k: v for k, v in file(now).items() if k != key}
+
+
+UP, CUT_OFF, FROZEN = state(), state("retrying"), state(age=601)
 STOPPED_SINCE_1405 = ("Gateway fermo dalle 14:05 circa: il servizio non è attivo. "
                       "Ti avviso quando riparte.")
 CUT_OFF_SINCE_1405 = ("Gateway scollegato da Telegram dalle 14:05 circa: il servizio è attivo ma non "
                       "riceve messaggi. Ti avviso quando si ricollega.")
+FROZEN_SINCE_1405 = ("Gateway bloccato almeno dalle 14:05: il servizio è attivo ma non dà segni di vita. "
+                     "Ti avviso quando riparte.")
 
 CANNOT_ASK = "cannot run commands as hermes: the gateway was not checked\n"
 
@@ -23,7 +39,7 @@ class WatchTest(unittest.TestCase):
     def setUp(self):
         self.box = Sandbox()
         self.addCleanup(self.box.close)
-        self.now = START
+        self.now, self.mode = START, 0o600
         self.box.env["TZ"] = "UTC"
         self.box.stub("id", "#!/bin/bash\necho 1001\n")
         date = shutil.which("date")
@@ -39,18 +55,20 @@ class WatchTest(unittest.TestCase):
     # --- fixtures
 
     def gateway(self, unit="active", file=UP) -> None:
-        """file: what gateway_state.json holds, as data, as raw text, or None for no file."""
+        """file: what gateway_state.json holds at each check, as data or raw text, None for no file."""
+        self.file = file
         self.box.stub("systemctl", f'#!/bin/bash\necho "$*" >> "$LOG/systemctl"\n{f"echo {unit}" if unit else ""}\n'
                                    f'[ "{unit}" = active ]\n')
-        path = self.box.hermes / "gateway_state.json"
-        path.unlink(missing_ok=True)
-        if file is not None:
-            self.box.write("home/hermes/.hermes/gateway_state.json",
-                           file if isinstance(file, str) else json.dumps(file))
 
     def check(self, minutes=5, rc=0, **env):
         """One run of the timer, then the clock moves on. Returns (messages of this run, stderr)."""
         (self.box.root / "log/notify").unlink(missing_ok=True)
+        path = self.box.hermes / "gateway_state.json"
+        path.unlink(missing_ok=True)
+        if self.file is not None:
+            data = self.file(self.now) if callable(self.file) else self.file
+            path.write_text(data if isinstance(data, str) else json.dumps(data))
+            path.chmod(self.mode)
         run = self.box.run(self.script, T_NOW=str(int(self.now.timestamp())), **env)
         self.now += datetime.timedelta(minutes=minutes)
         self.assertEqual(run.returncode, rc, run.stderr)
@@ -137,17 +155,62 @@ class WatchTest(unittest.TestCase):
         self.assertSays("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 1 g 2 h, "
                         "dalle 14:05 del 05/03 alle 16:10.")
 
+    # --- "connected" is worth something only when the living gateway wrote it just now
+
+    def test_frozen_gateway(self):
+        for telegram in ("connected", "retrying"):  # what it last wrote about Telegram no longer counts
+            with self.subTest(telegram):
+                self.now = START
+                self.gateway("active", state(telegram, age=601))
+                self.assertQuiet()
+                self.assertSays(FROZEN_SINCE_1405)
+                self.assertQuiet()
+                self.gateway()
+                self.assertSays("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 15 min, "
+                                "dalle 14:05 alle 14:20.")
+                self.assertNoOutageOpen()
+
+    def test_recent_or_future_stamp_is_alive(self):
+        rome = datetime.timezone(datetime.timedelta(hours=1))
+        for name, file in {"ten minutes": state(age=600), "ten minutes, another offset": state(age=600, zone=rome),
+                           "clock ahead": state(age=-86400)}.items():
+            with self.subTest(name):
+                self.gateway("active", file)
+                for _ in range(3):
+                    self.assertQuiet()
+
+    def test_a_stopped_gateway_is_not_a_frozen_one(self):
+        self.gateway("inactive", FROZEN)
+        self.assertQuiet()
+        self.assertSays(STOPPED_SINCE_1405)
+
+    def test_connected_written_by_an_earlier_process(self):
+        self.gateway("active", state(writer=41))
+        self.assertQuiet()
+        self.assertSays(CUT_OFF_SINCE_1405)
+
+    def test_no_pid_to_compare(self):
+        for name, file in {"no pid": without("pid", UP), "pid is null": state(pid=None),
+                           "no writer": state(platforms={"telegram": {"state": "connected"}}),
+                           "writer is null": state(writer=None)}.items():
+            with self.subTest(name):
+                self.gateway("active", file)
+                for _ in range(3):
+                    self.assertQuiet()
+
     # --- a file it cannot read
 
     def test_unreadable_state_file_is_never_an_alert(self):
         for name, file in {
             "missing": None, "empty": "", "cut short": '{"platforms": {"tele', "not json": "running",
-            "a list": [], "a number": "7", "no platforms": {"gateway_state": "running"},
-            "platforms is a list": {"platforms": ["telegram"]}, "platforms is null": {"platforms": None},
-            "no telegram": {"platforms": {}}, "telegram is a word": {"platforms": {"telegram": "connected"}},
-            "no state": {"platforms": {"telegram": {}}}, "state is null": {"platforms": {"telegram": {"state": None}}},
-            "state is an object": {"platforms": {"telegram": {"state": {"connected": False}}}},
-            "nested too deeply": "[" * 100000,
+            "a list": [], "a number": "7", "no platforms": without("platforms", UP),
+            "platforms is a list": state(platforms=["telegram"]), "platforms is null": state(platforms=None),
+            "no telegram": state(platforms={}), "telegram is a word": state(platforms={"telegram": "connected"}),
+            "no state": state(platforms={"telegram": {}}), "state is null": state(None), "state is empty": state(""),
+            "state is an object": state({"connected": False}), "nested too deeply": "[" * 100000,
+            "never stamped": without("updated_at", UP), "never stamped, cut off": without("updated_at", CUT_OFF),
+            "stamp is null": state(updated_at=None), "stamp is a number": state(updated_at=1898949900),
+            "stamp is a word": state(updated_at="now"), "stamp without offset": state(updated_at="2030-03-05T14:05:00"),
         }.items():
             with self.subTest(name):
                 self.gateway("active", file)
@@ -159,8 +222,9 @@ class WatchTest(unittest.TestCase):
 
     @unittest.skipIf(os.getuid() == 0, "root reads every file")
     def test_state_file_without_permission(self):
-        (self.box.hermes / "gateway_state.json").chmod(0)
-        self.assertEqual(self.check()[0], [])
+        self.mode = 0
+        messages, err = self.check()
+        self.assertEqual((messages, len(err.splitlines())), ([], 1))
 
     def test_unreadable_file_between_two_bad_checks_breaks_the_row(self):
         for unit, file in (("inactive", UP), ("active", None), ("inactive", UP)):
