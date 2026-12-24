@@ -19,3 +19,5 @@ One line per item. Open work is in `TODO.md`. Counts only: this repo is public.
 - Second review passed. Its findings are fixed: shop categories that contradicted the policy, a voice
   brief that stayed silent on a fault, missing tests, wrong lines in the docs.
 - Public history rewritten without personal data and force-pushed; box and local clone follow it.
+- Gateway watch every five minutes (one message when it is out, one when it is back), monthly
+  `restic check --read-data`, tests and shellcheck on GitHub, `approvals.mode: manual` on the box.
