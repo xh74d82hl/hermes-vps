@@ -540,8 +540,11 @@ def ingest(conn: sqlite3.Connection, pdf: Path) -> dict:
             printed = row.amounts[0]
             previous = state.get(row.product)
             if previous is None:
+                # no opening balance: the sign of this row is unknown, so it is not stored
+                problems.append(f"{row.product}: manca dal riepilogo, persa la prima riga "
+                                f"({row.date}, {printed:.2f})")
                 state[row.product] = balance_after
-                continue  # first row of a product: no prior balance to diff
+                continue
             amount = round(balance_after - previous, 2)
             ok = abs(abs(amount) - printed) <= 0.01
             state[row.product] = balance_after

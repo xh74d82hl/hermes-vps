@@ -641,5 +641,61 @@ class NameRulesTest(LedgerCase):
                     self.assertEqual(self.ledger.literal_category(name), category)
 
 
+STATEMENT = """
+Riepilogo del saldo
+Conto (conto corrente)          100,00 €     80,00 €     250,00 €     270,00 €
+{summary}
+Totale                          100,00 €     80,00 €     250,00 €     270,00 €
+Il saldo sul tuo estratto
+
+Transazioni del conto dal giorno 1 gennaio 2030 al giorno 31 gennaio 2030
+Data            Descrizione          Denaro in uscita    Denaro in entrata    Saldo
+5 gen 2030      Ditta Prova                              250,00 €             350,00 €
+                ID transazione: 00000000-0000-4000-8000-000000000001
+12 gen 2030     Emporio Prova        50,00 €                                  300,00 €
+                ID transazione: 00000000-0000-4000-8000-000000000002
+20 gen 2030     Calzature Prova      30,00 €                                  270,00 €
+                ID transazione: 00000000-0000-4000-8000-000000000003
+
+Transazioni dei Pocket dal giorno 1 gennaio 2030 al giorno 31 gennaio 2030
+Data            Descrizione          Denaro in uscita    Denaro in entrata    Saldo
+8 gen 2030      Pocket Prova                             40,00 €              40,00 €
+                ID transazione: 00000000-0000-4000-8000-000000000004
+9 gen 2030      Pocket Prova                             5,00 €               45,00 €
+                ID transazione: 00000000-0000-4000-8000-000000000005
+"""
+
+
+class IngestTest(LedgerCase):
+    def setUp(self):
+        super().setUp()
+        tools = self.home / "bin"
+        tools.mkdir()
+        (tools / "pdftotext").write_text('#!/bin/sh\ncat "$2"\n')
+        (tools / "pdftotext").chmod(0o755)
+        path = mock.patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
+        self.pdf = self.home / "estratto.pdf"
+
+    def ingest(self, summary):
+        self.pdf.write_text(STATEMENT.format(summary=summary), encoding="utf-8")
+        return json.loads(self.ok("ingest", self.pdf))[0]
+
+    def test_a_complete_statement_reconciles(self):
+        result = self.ingest("Pocket personali e di gruppo  0,00 €  0,00 €  45,00 €  45,00 €")
+        self.assertEqual((result["reconciled"], result["rows"], result["problems"]),
+                         (True, 5, []))
+        self.assertTrue(result["archive"]["ok"])
+
+    def test_a_product_missing_from_the_summary_is_a_problem(self):
+        result = self.ingest("")
+        self.assertFalse(result["reconciled"])
+        self.assertEqual(len(result["problems"]), 1)
+        self.assertIn("pocket: manca dal riepilogo", result["problems"][0])
+        self.assertIn("2030-01-08", result["problems"][0])
+        self.assertIn("estratto: NON quadra", self.ok("check"))
+
+
 if __name__ == "__main__":
     unittest.main()
