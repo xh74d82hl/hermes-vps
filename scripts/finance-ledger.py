@@ -1171,7 +1171,10 @@ def archive_check(conn: sqlite3.Connection, stmt: dict) -> dict:
         return {"known": True, "ok": not checks, "problems": checks,
                 "notes": chain["notes"] + absent, "basis": "saldo"}
 
-    problems, notes = [], absent
+    # every feed row has its statement twin: the balance still has to follow
+    chain = (chain_check(conn, expected, stmt["period_end"])
+             if conn.execute("SELECT 1 FROM account").fetchone() else {"problems": [], "notes": []})
+    problems, notes = chain["problems"], chain["notes"] + absent
     for product, exp in expected.items():
         if product == "totale":
             continue

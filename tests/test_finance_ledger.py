@@ -280,6 +280,19 @@ class CheckTest(HealthyMonth):
         self.sql("UPDATE account SET balance=200 WHERE kind='CACC'")
         self.assertDiffers("conto: catena 245.00 contro saldo 200.00")
 
+    def test_the_balance_is_compared_even_when_every_feed_row_has_its_twin(self):
+        self.sql("DELETE FROM fact_feed WHERE id='f5:conto'")
+        self.assertDiffers("conto: catena 250.00 contro saldo 245.00")
+        self.sql("UPDATE account SET balance=250 WHERE kind='CACC'")
+        self.assertIn("conto: saldo verificato dalla catena (250.00)", self.ok("check"))
+
+    def test_statements_without_a_bank_say_nothing_about_balances(self):
+        self.sql("DELETE FROM fact_feed")
+        self.sql("DELETE FROM account")
+        out = self.ok("check")
+        self.assertIn("archivio: quadra", out)
+        self.assertNotIn("nota:", out)
+
     def test_a_derived_balance_never_verifies_itself(self):
         lines = [l for l in self.ok("check").splitlines() if "deposito" in l]
         self.assertTrue(any("non verificabile" in l for l in lines), lines)
