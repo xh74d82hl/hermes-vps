@@ -2072,7 +2072,7 @@ def report(conn: sqlite3.Connection, out: Path, month: str = "") -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("".join(o), encoding="utf-8")
     if not month:
-        # one page per month beside the complete one, so the SSH service shows them
+        # one page per month beside the complete one, where its links point
         for m in [r["m"] for r in conn.execute(
                 "SELECT DISTINCT substr(date,1,7) m FROM txn ORDER BY m")]:
             report(conn, out.parent / f"dashboard-{m}.html", month=m)
@@ -2120,10 +2120,6 @@ def main() -> None:
     pen.add_argument("--db", type=Path, default=DEFAULT_DB)
     pen.add_argument("--new", action="store_true",
                      help="only merchants not asked in the last 30 days")
-
-    srv = sub.add_parser("serve", help="serve the dashboard on 127.0.0.1 (use an SSH tunnel)")
-    srv.add_argument("--port", type=int, default=8099)
-    srv.add_argument("--dir", type=Path, default=DEFAULT_OUT.parent)
 
     cb = sub.add_parser("classify-batch", help="classify many merchants from JSON on stdin")
     cb.add_argument("--db", type=Path, default=DEFAULT_DB)
@@ -2389,12 +2385,6 @@ def main() -> None:
         print(f"riportati da classificare: {unclassify(conn, a.by, a.key)}")
     elif a.cmd == "rekey":
         print(f"rekey: {rekey(conn)} righe aggiornate")
-    elif a.cmd == "serve":
-        import functools
-        import http.server
-        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(a.dir))
-        print(f"http://127.0.0.1:{a.port}/dashboard.html  (ctrl-c per fermare)")
-        http.server.ThreadingHTTPServer(("127.0.0.1", a.port), handler).serve_forever()
 
 
 if __name__ == "__main__":
