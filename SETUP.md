@@ -23,9 +23,13 @@ On your laptop, in the repo:
 ```bash
 cp vars.example.env vars.env
 $EDITOR vars.env        # ADMIN_USER, ADMIN_SSH_PUBKEY (a PUBLIC key), AGENT_USER, TIMEZONE
-rsync -a --exclude .git --exclude vars.env ./ root@<IP>:/opt/hermes-vps/
+rsync -a --exclude .git ./ root@<IP>:/opt/hermes-vps/     # vars.env goes too: bootstrap.sh needs it
 ssh root@<IP> 'cd /opt/hermes-vps && ./bootstrap.sh'
 ```
+
+Keep `AGENT_USER=hermes` and the path `/opt/hermes-vps`: `resource-guard.sh`, `health-digest.sh`,
+`notify.sh` and `hermes-bank-sync.service` have them written in. To update the box with `git pull`
+later, put a git clone there instead of this copy (see RESTORE.md).
 
 `bootstrap.sh` is idempotent. It installs packages, creates the admin user with your key and
 passwordless sudo, creates the agent user with **no** sudo/SSH, enables linger for its user
@@ -142,7 +146,7 @@ hermes -z "Reply with exactly: model ok"
 
 ```bash
 sudo -iu <AGENT_USER> bash -s <<'EOF'
-read -rsp 'Telegram bot token: ' T; echo
+read -rsp 'Telegram bot token: ' T </dev/tty; echo    # /dev/tty: stdin is this heredoc
 cp -a ~/.hermes/.env ~/.hermes/.env.bak.$(date +%s)
 if grep -q '^TELEGRAM_BOT_TOKEN=' ~/.hermes/.env; then
   sed -i "s|^TELEGRAM_BOT_TOKEN=.*|TELEGRAM_BOT_TOKEN=$T|" ~/.hermes/.env
@@ -176,8 +180,13 @@ hermes send -t telegram:<CHAT_ID> "delivery test $(date '+%H:%M')"
 
 This uses **your own** OAuth client, so no third-party app ever holds your mail. Scopes we
 grant: `gmail.readonly`, `calendar.readonly`, `calendar.events` — read mail, read calendars,
-create/modify events. Nothing can send or delete mail. Tasks and notes are covered at the end of
-this section, if you want them.
+create/modify events. With these, nothing can send or delete mail. Tasks and notes are covered at
+the end of this section, if you want them.
+
+> **Check `SCOPES` in the skill's `setup.py` before you authorize.** The stock `google-workspace`
+> skill requests `gmail.send`, `gmail.modify` and full `drive`, and has no `tasks` or `docs`
+> commands. The narrow scopes and those commands come from a local patch that is not in this repo
+> yet: on a stock skill, edit `SCOPES` down to the list above first.
 
 1. <https://console.cloud.google.com> → new project (e.g. `hermes-agent`).
 2. **APIs & Services → Library**: enable **Gmail API** and **Google Calendar API**.
@@ -185,13 +194,27 @@ this section, if you want them.
    contact, and add **yourself** as a test user.
    Scopes: `.../auth/gmail.readonly`, `.../auth/calendar.readonly`, `.../auth/calendar.events`.
 4. **Credentials → Create credentials → OAuth client ID → Desktop app** → download the JSON.
-5. Copy it to the VPS and register it (the file is a credential: `0600`):
+5. Install the `hermes-python` wrapper, which finds the interpreter that has the Google libraries
+   (`install-reminders.sh` in §9 installs it too):
 
 ```bash
-scp ~/Downloads/client_secret_*.json <ADMIN_USER>@<IP>:/tmp/gs.json
-sudo -u <AGENT_USER> ~/.local/bin/hermes-python \
-  ~/.hermes/skills/productivity/google-workspace/scripts/setup.py --client-secret /tmp/gs.json
-rm /tmp/gs.json
+# as the agent user
+install -D -m 755 /opt/hermes-vps/examples/hermes-python ~/.local/bin/hermes-python
+~/.local/bin/hermes-python -c 'print("ok")'   # if no venv has the libraries, it prints the install command
+```
+
+   Then copy the JSON to the VPS and register it (the file is a credential: `0600`):
+
+```bash
+# on the laptop
+scp ~/Downloads/client_secret_*.json <ADMIN_USER>@<IP>:gs.json
+
+# on the VPS, as the admin: full paths, because here ~ is the admin's home
+sudo install -m 600 -o <AGENT_USER> -g <AGENT_USER> ~/gs.json /home/<AGENT_USER>/gs.json && rm ~/gs.json
+sudo -u <AGENT_USER> env HOME=/home/<AGENT_USER> /home/<AGENT_USER>/.local/bin/hermes-python \
+  /home/<AGENT_USER>/.hermes/skills/productivity/google-workspace/scripts/setup.py \
+  --client-secret /home/<AGENT_USER>/gs.json
+sudo rm /home/<AGENT_USER>/gs.json
 ```
 
 6. Authorize and verify:
@@ -223,7 +246,7 @@ agent ask, the API lets Google answer.
    - Google Docs API
    - Google Drive API
 
-2. **Add the scopes** to the list in step 3 above:
+2. **Add the scopes** to the list in step 3 above, and to `SCOPES` in `setup.py`:
 
    ```
    https://www.googleapis.com/auth/tasks
@@ -234,9 +257,10 @@ agent ask, the API lets Google answer.
 3. **Authorize again** (steps 6–7). The consent screen re-asks for the permissions you already
    granted; that is how Google refreshes the grant.
 
-4. **Use it**:
+4. **Use it** (`tasks` and `docs` need the patched skill, see the note at the top of this section):
 
    ```bash
+   GAPI="$HOME/.local/bin/hermes-python $HOME/.hermes/skills/productivity/google-workspace/scripts/google_api.py"
    $GAPI tasks lists                                     # your task lists
    $GAPI tasks list                                      # open tasks
    $GAPI tasks create --title "Call the accountant" --due 2026-11-02
@@ -413,7 +437,7 @@ Cloudflare R2, MinIO, real AWS S3).
 ```bash
 sudo cp /opt/hermes-vps/backup.example.env /etc/hermes-backup.env
 sudo chmod 600 /etc/hermes-backup.env
-sudo $EDITOR /etc/hermes-backup.env     # repository URL, key id, app key, restic passphrase
+sudo nano /etc/hermes-backup.env        # repository URL, key id, app key, restic passphrase
 sudo /opt/hermes-vps/scripts/setup-backup.sh
 ```
 
@@ -424,14 +448,16 @@ a unit that hangs on a dead network never fails, so it would never alert either.
 Extra paths come from `BACKUP_EXTRA_PATHS` in `vars.env` and are **expanded into the
 generated script** at that moment, so editing `vars.env` alone changes nothing: re-run
 `scripts/setup-backup.sh`. The per-box `vars.env` sits outside `~/.hermes`; list it in
-`BACKUP_EXTRA_PATHS` if you want it recoverable.
+`BACKUP_EXTRA_PATHS` as `/opt/hermes-vps/vars.env` if you want it recoverable. Use full paths: the
+script runs as root, so `~` is root's home. A listed path that does not exist makes the run fail
+and alert, after everything else has been saved.
 
 3. Verify:
 
 ```bash
 sudo systemctl start hermes-backup.service
 sudo systemctl status hermes-backup.service
-sudo sh -c '. /etc/hermes-backup.env; restic snapshots'
+sudo bash -c 'set -a; . /etc/hermes-backup.env; set +a; restic snapshots'
 systemctl list-timers | grep hermes-backup
 ```
 
@@ -448,10 +474,12 @@ systemctl list-timers | grep hermes-backup
    If none arrives, the external service tells you — exactly the case the local alert channel
    cannot cover. It is one `curl`: no model, no tokens.
 
-5. Do one **test restore** into `/tmp` before you trust it.
+5. Do one **test restore** into a private directory before you trust it (the first commands of
+   *Restore everything* in RESTORE.md).
 
 > `RESTIC_PASSWORD` is the only key to the backup. Lose it and the data is gone forever.
 > Store it in your password manager, not only on the VPS.
+> Read the whole `/etc/hermes-backup.env` once in your own terminal and store it there, never through a chat or an agent session.
 
 Repository URL examples:
 
@@ -474,25 +502,28 @@ three:
 |---|---|---|
 | clock | a `hermes cron` **one-shot** job, `--no-agent` | fires without the model, so a reminder survives an expired login or an empty quota |
 | mirror | Google **Calendar** event (with a real popup reminder) when it has a time, Google **Task** when it only has a day | the phone rings from Calendar; Tasks is the list |
-| ledger | `~/.hermes/reminders.db` | so `done` / `snooze` / `rm` cannot update only half of it |
+| ledger | `~/.hermes/reminders.db` | so `done` / `snooze` / `rm` act on all three: `snooze` moves the event and the Task's date, `rm` deletes both, `done` completes the Task and deletes an event still in the future |
 
 The split is not a preference. The Google Tasks API stores **the date only** — it discards the
 time and has no reminder field — so a Task can never ring at 15:30. A Calendar event can.
 
 ```bash
-sudo /opt/hermes-vps/scripts/install-reminders.sh
+sudo bash /opt/hermes-vps/scripts/install-reminders.sh
 ```
 
-That installs `/usr/local/bin/hermes-remind`, the CLI at `~/.hermes/scripts/hermes-remind.py`, and
-the `reminders` skill that teaches the agent to ask instead of guessing.
+That installs `/usr/local/bin/hermes-remind`, the CLI at `~/.hermes/scripts/hermes-remind.py`,
+`~/.local/bin/hermes-python`, the `reminders` skill that teaches the agent to ask instead of
+guessing, and the scripts and skill of the voice brief.
+
+`--at` takes an ISO timestamp, which `date -Iseconds` prints, or `in 20m` / `in 2h` / `in 1d`:
 
 ```bash
-hermes-remind new --text "chiamare il dentista" --at "2026-10-28T09:00:00+01:00"
-hermes-remind new --text "rinnovare il passaporto" --at "2026-11-02T09:00:00+01:00" --mirror task
+hermes-remind new --text "chiamare il dentista" --at "$(date -d 'tomorrow 09:00' -Iseconds)"
+hermes-remind new --text "rinnovare il passaporto" --at "$(date -d '09:00 7 days' -Iseconds)" --mirror task
 hermes-remind new --text "togliere la pasta" --at "in 9m" --mirror none --voice
 hermes-remind list
-hermes-remind done r-7f3a
-hermes-remind snooze r-7f3a 10m
+hermes-remind snooze dentista 1h     # a word from the text, or the r-xxxx id from the list
+hermes-remind done dentista
 ```
 
 Verify with a real one, two minutes out — and then restart the gateway before it fires, to see the
@@ -518,7 +549,7 @@ confident wrong totals.
 
 ```bash
 sudo apt-get install -y poppler-utils      # pdftotext
-sudo /opt/hermes-vps/scripts/install-finance.sh
+sudo bash /opt/hermes-vps/scripts/install-finance.sh
 ```
 
 Then just send the PDF in chat. The reply is three lines (period, reconciled, spend);
@@ -554,11 +585,11 @@ keep it out of the repo).
 
 Optional, the bank feed: with an Enable Banking application (free in restricted mode) you
 can pull transactions weekly instead of waiting for a statement. It gives date, amount,
-merchant and the same transaction UUID the PDF prints, so the two never duplicate. It does
-**not** give the time of day or the bank's own category: Revolut leaves both fields empty.
-`finance-ledger bank-auth` prints the consent link, `finance-ledger bank-session <code>`
-stores it, `finance-ledger bank-sync` pulls. The consent lasts about six months and the
-daily guard warns three weeks before it expires.
+merchant and the same transaction UUID the PDF prints, so most rows match on their own;
+`finance-ledger reconcile` finds the rest. It does **not** give the time of day or the bank's
+own category: Revolut leaves both fields empty. `finance-ledger bank-auth` prints the consent
+link, `finance-ledger bank-session <code>` stores it, `finance-ledger bank-sync` pulls. The
+consent lasts about six months and the daily guard warns three weeks before it expires.
 
 Limits: the parser understands Revolut's Italian statement layout. Other banks need
 their own parser. Partial months are flagged, pocket/deposit moves are excluded from
@@ -609,9 +640,16 @@ main bot being reconfigured or revoked.
    Two messages should arrive in the new bot's chat. The second one proves the `OnFailure` hook, not
    just the script.
 
-What this covers: a failed unit, with the last 8 journal lines, deduplicated to one message per
-unit per 5 minutes. What it does not cover: the VPS being dead, or the timer never firing — for
-that, have the backup ping an external heartbeat service on success and alert on silence.
+What this covers: a failed system unit, with the last 8 journal lines, deduplicated to one message
+per unit per 5 minutes. What it does not cover: the gateway, a user service that systemd restarts
+and the 08:00 guard reports when it is down; and the VPS being dead, or the timer never firing —
+for that, have the backup ping an external heartbeat service on success and alert on silence.
+
+The guard, the weekly health digest and the quarterly restore drill are one installer:
+
+```bash
+sudo bash /opt/hermes-vps/scripts/install-ops.sh
+```
 
 ## 12. Final checklist
 
