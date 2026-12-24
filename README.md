@@ -101,8 +101,8 @@ scripts/install-finance.sh    statement PDFs -> reconciled ledger + dashboard (T
 scripts/install-ops.sh        gateway watch, resource guard, health digest, backup check, restore drill
 scripts/doctor.sh         read-only health check of the whole box
 scripts/verify-deploy.sh  installed files against this repo, exit 1 on drift
-skills/                   the skills the installers copy: finance, intake, reminders, voice-brief,
-                          google-workspace
+skills/                   the skills the installers copy: finance, intake, link-librarian, reminders,
+                          voice-brief, google-workspace
 systemd/                  services + timers: backup, backup check, bank sync, gateway watch, guard, health,
                           drill; alert template
 examples/                 config snippets, venv wrapper, morning-brief prompt

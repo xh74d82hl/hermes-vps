@@ -51,6 +51,7 @@ sudo /opt/hermes-vps/scripts/harden-ssh.sh
 ```
 
 Verify from another terminal: `ssh -o PubkeyAuthentication=no root@<IP>` must be refused.
+The script tests the whole configuration first: if `sshd` refuses it, nothing changes.
 
 > The repo lives in `/opt/hermes-vps` and is readable by the admin user — that is how you run
 > the next scripts without copying files around.
@@ -628,6 +629,9 @@ sudo apt-get install -y poppler-utils      # pdftotext
 sudo bash /opt/hermes-vps/scripts/install-finance.sh
 ```
 
+It also installs the skills for what arrives in the chat: `intake` for documents and `link-librarian` for
+links to keep.
+
 Then just send the PDF in chat. The reply is three lines (period, reconciled, spend);
 the merchant classification runs in a separate one-shot job so the chat does not sit
 there for minutes.
@@ -636,7 +640,7 @@ there for minutes.
 finance-ledger list                 # statements imported, with reconcile status
 finance-ledger report               # rebuild the dashboard
 finance-ledger pending              # merchants not classified yet
-finance-ledger enrich --limit 15    # pending + web evidence, one payload for the model
+finance-ledger enrich --limit 15    # pending + web evidence, a different batch each time
 finance-ledger known                # export what is already decided
 ```
 
@@ -656,8 +660,8 @@ keep it out of the repo).
 
 Optional, the bank feed: with an Enable Banking application (free in restricted mode) you
 can pull transactions weekly instead of waiting for a statement. It gives date, amount,
-merchant and the same transaction UUID the PDF prints, so most rows match on their own;
-`finance-ledger reconcile` finds the rest. It does **not** give the time of day or the bank's
+merchant and the same transaction UUID the PDF prints, so most rows match on their own,
+and the others by amount and date, one to one. `finance-ledger reconcile` lists what only the bank has. It does **not** give the time of day or the bank's
 own category: Revolut leaves both fields empty. `finance-ledger bank-auth` prints the consent
 link, `finance-ledger bank-session <code>` stores it, `finance-ledger bank-sync` pulls. The
 consent lasts about six months and the daily guard warns three weeks before it expires.
@@ -711,8 +715,10 @@ main bot being reconfigured or revoked.
    Two messages should arrive in the new bot's chat. The second one proves the `OnFailure` hook, not
    just the script.
 
-What this covers: a failed system unit, with the last 8 journal lines, deduplicated to one message
+What this covers: a failed system unit, with the time and the last 8 journal lines, deduplicated to one message
 per unit per 5 minutes (for the gateway watch, which runs every 5 minutes, one per fault per 6 hours).
+When Telegram cannot be reached, systemd tries again until the message leaves, at most an hour apart; `doctor.sh`
+shows what is still waiting.
 What it does not cover: the gateway, a user service, which has the watch below; and the VPS being dead, or the
 timer never firing — for that, have the backup ping an external heartbeat service on success and
 alert on silence.

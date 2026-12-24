@@ -55,7 +55,7 @@ Never write into the clone by hand: a dirty clone stops the next pull.
 | `~/.hermes/.env` | API keys: Telegram, Groq, Tavily… |
 | `~/.hermes/auth.json` | provider credentials from `hermes auth`, incl. opencode-go (`0600`) |
 | `~/.hermes/google_token.json` | Google OAuth (not env) |
-| `~/.hermes/skills/productivity/{finance,intake,reminders,voice-brief,google-workspace}` | local skills |
+| `~/.hermes/skills/productivity/{finance,intake,link-librarian,reminders,voice-brief,google-workspace}` | local skills |
 | `~/.hermes/scripts/` | `finance-ledger.py`, `hermes-remind.py`, `brief-*.sh` |
 | `~/.hermes/finance/finance.db` | the ledger (0600) |
 | `~/.hermes/finance/preferences.md` | the user's rules for money, read by the skill |
@@ -72,17 +72,26 @@ Never write into the clone by hand: a dirty clone stops the next pull.
 | 03:30 daily | restic backup to B2, heartbeat ping |
 | 07:00 daily | morning brief (mail, calendar, up to three actions) |
 | 07:15 daily | the same brief rewritten for voice, sent as a voice note |
-| 08:00 daily | resource guard: disk, memory, gateway, backup age, Google login, bank consent expiry. Silent unless a threshold is crossed |
+| 08:00 daily | resource guard: disk, memory, gateway, backup age, Google login, bank consent expiry. Silent unless a threshold is crossed or one of them cannot be read |
 | Sat 08:30 | bank sync (Enable Banking) into the ledger |
 | Mon 08:00 | finance: classify new merchants, then reconcile, review, report |
 | 1st of month 09:00 | recurring charges and category anomalies |
 | Sun 09:00 | health digest (doctor, cron, backups, resources, auth) |
 | 15th of the month 04:30 | backup check: `restic check` downloads and verifies the whole repository. Silent when it is sound |
 | quarterly, 1st 04:30 | restore drill |
-| on failure of a system unit | Telegram alert with the last journal lines |
+| on failure of a system unit | Telegram alert with the time of the failure and the last journal lines |
 
 - **Every scheduled service has a start timeout**, so a hang becomes a failure and alerts: backup 2 h, backup
   check 1 h, drill 30 min, guard, health and bank sync 10 min, gateway watch 3 min.
+- **An alert that cannot leave is tried again until it does**: after a minute, then up to an hour apart,
+  always with the text and the time of the first try. Until then `doctor.sh` has a `WARN` for it. A
+  reboot loses it, but not the failure: see the next point.
+- **How each job ended is in `/var/lib/hermes-last-run/`**, one file per unit, because systemd forgets a
+  failure at every reboot. The unit writes it as root when it stops (`ExecStopPost=`), and `doctor.sh`
+  fails on the last bad run of backup, backup check, drill, guard, health and bank sync until a good one.
+  No file yet is not a problem. The gateway watch has none: it runs again five minutes later.
+- **A stuck voice service holds nothing**: edge-tts and ffmpeg have 60 s each. Then a reminder leaves as
+  text with `(audio non disponibile)`, and the voice brief fails.
 - **The gateway is a user service**, so `OnFailure=` does not cover it: systemd restarts it, and the
   gateway watch tells when that was not enough. It asks systemd for the unit and reads
   `~/.hermes/gateway_state.json`. "Frozen" is a file not stamped for more than ten minutes (the gateway
@@ -101,6 +110,8 @@ Never write into the clone by hand: a dirty clone stops the next pull.
 - **A lock left in the backup repository by a killed job blocks nothing**: the backup and the monthly
   check first run `restic unlock`, which removes only dead locks. Never add `--remove-all`. What only
   reads uses `--no-lock`: safe because nothing here prunes. If something ever does, take it out.
+- **An emptied database does not replace its dump**: SQLite finds a file of zero bytes perfectly sound, so
+  the backup also rejects a copy with no tables when the last dump has some.
 - **The last good monthly check** is in `/var/lib/hermes-backup-check/last-good`; `doctor.sh` warns when
   there is none or it is 35 days old.
 - **A pending reboot** (unattended upgrades) shows up as a `WARN` in `doctor.sh`, so in the Sunday
@@ -186,8 +197,9 @@ calls it "non verificabile".
 | `fact_stmt` | statement rows, immutable |
 | `fact_feed` | bank rows, pending included |
 | `product_cover` | how far each product is covered by a statement |
+| `feed_match` | which feed row is a copy of which statement row, one to one. Computed in one place (`matches()`) and refreshed by every command that changes rows; a change made by hand is picked up by the next command |
 | `period` | `reconciled` 0/1 per month, basis (`saldo`), date. 1 only when a real balance and the in-period rows both hold; it goes back to 0 when they do not |
-| `txn` | **view** joining both: statement rows, plus feed rows that are after coverage or have no statement twin (matched one-to-one, so two identical purchases stay two) |
+| `txn` | **view** joining both: statement rows, plus the feed rows that are not in `feed_match`. Two identical purchases stay two |
 | `txn_v1` | the old mixed table, kept as a safety net |
 | `merchant` | the only place a category lives; the view reads it from here |
 
@@ -199,10 +211,10 @@ finance-ledger report                # dashboard.html + one page per month
 finance-ledger report --month 2026-10   # only that month, into dashboard-2026-10.html
 finance-ledger check                 # level 1 (file) and level 2 (archive/balance) per statement
 finance-ledger periods               # the per-month reconciled flag
-finance-ledger reconcile             # statement vs feed: pairs, leftovers, balance chain; writes the flag
-finance-ledger reconcile-link <api_id> <stmt_id>   # a pair the human/model judged identical
+finance-ledger reconcile             # statement vs feed: leftovers, balance chain; writes the flag
+finance-ledger reconcile-link <api_id> <stmt_id>   # one movement with two dates, confirmed by the user
 finance-ledger pending | review | audit | known    # classification work
-finance-ledger enrich --limit 15     # pending merchants with search evidence, one payload
+finance-ledger enrich --limit 15     # pending merchants with search evidence: never searched first, then the oldest
 finance-ledger classify --key K [--ateco 47.11] [--category C] [--source S] [--confidence F]
 finance-ledger classify-batch        # JSON on stdin
 finance-ledger literals              # classify what the trade name says outright
@@ -214,7 +226,12 @@ finance-ledger detect <file>         # statement or generic document?
 ```
 
 Commands that read (`check`, `periods`, `pending`, `review`, `audit`, `list`, `insights`, `query`)
-do not write to the ledger.
+do not write to the ledger, except once after an upgrade or a change made by hand, to put schema and
+`feed_match` right.
+
+A feed row is a copy of a statement row when the id is the same, or else when product and amount are
+the same and the dates are at most 2 days apart: the most pairs, then the nearest dates. A row marked
+`duplicate` uses up a statement row only if its note names it.
 
 ### Classification policy
 
