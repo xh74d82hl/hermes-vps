@@ -35,6 +35,13 @@ def run(module, *args):
     return out.getvalue()
 
 
+def once(page, served):
+    """Refuse a page already served: a lost page token would ask for the first one for ever."""
+    if page in served:
+        raise AssertionError(f"page asked twice: {page}")
+    served.append(page)
+
+
 class FakeTasks:
     """tasks.list as the server answers it, with the client library's reading of a boolean."""
 
@@ -45,7 +52,7 @@ class FakeTasks:
         return self
 
     def list(self, tasklist, maxResults, showCompleted, showHidden, pageToken=None):
-        self.requests.append(pageToken)
+        once(pageToken, self.requests)
         # googleapiclient sends str(bool(value)): any text that is not empty means true.
         shown = [t for t in self.items if (bool(showCompleted) and bool(showHidden)) or t["status"] != "completed"]
         start = int(pageToken or 0)
@@ -88,6 +95,23 @@ class Tasks(unittest.TestCase):
         self.assertEqual(self.list([])[0], [])
 
 
+class Fakes(unittest.TestCase):
+    """The two loops over pages end only if the token goes on, so no fake may answer for ever."""
+
+    def test_a_page_is_served_once(self):
+        tasks = FakeTasks([{"id": f"o{i}", "status": "needsAction"} for i in range(3)])
+        calendar = FakeCalendar({"id": "me", "events": [all_day(f"e{i}", "2026-12-24", "2026-12-25") for i in range(3)]})
+        window = {"timeMin": "2026-12-24T00:00:00+01:00", "timeMax": "2026-12-25T00:00:00+01:00"}
+        for name, ask in {
+                "tasks": lambda **page: tasks.list("@default", 2, False, False, **page),
+                "events": lambda **page: calendar.events().list(calendarId="me", **window, **page),
+                "calendars": lambda **page: calendar.calendarList().list(**page)}.items():
+            for page in ({}, {"pageToken": "2"}):
+                with self.subTest(name, **page):
+                    ask(**page).execute()
+                    self.assertRaises(AssertionError, ask, **page)
+
+
 def timed(uid, start, end, **more):
     return {"id": uid, "iCalUID": f"{uid}@google.com", "summary": uid, "start": {"dateTime": start}, "end": {"dateTime": end}, **more}
 
@@ -97,12 +121,13 @@ def all_day(uid, first, after, **more):
 
 
 class FakeCalendar:
-    """calendarList, events and settings as the API describes them, two results per page."""
+    """calendarList, events and settings as the API describes them, two results per page. For one command."""
 
     def __init__(self, *calendars, zone="Europe/Rome", broken=()):
-        self.calendars, self.zone, self.broken, self.requests = calendars, zone, broken, []
+        self.calendars, self.zone, self.broken, self.requests, self.served = calendars, zone, broken, [], []
 
     def page(self, kind, items, params):
+        once((kind, params.get("pageToken")), self.served)
         self.requests.append((kind, params))
         start = int(params.get("pageToken") or 0)
         more = {"nextPageToken": str(start + 2)} if start + 2 < len(items) else {}
@@ -141,13 +166,27 @@ class FakeCalendar:
         return [params for k, params in self.requests if k == kind]
 
 
+def gws(service):
+    """subprocess.run for the gws program: gws calendar <resource> <method> --params <json>."""
+    def run(command, **_):
+        _, _, resource, method, _, params = command
+        try:
+            answer = getattr(getattr(service, resource)(), method)(**json.loads(params)).execute()
+        except OSError as failure:
+            return subprocess.CompletedProcess(command, 1, "", f"{failure}\n")
+        return subprocess.CompletedProcess(command, 0, json.dumps(answer), "")
+    return run
+
+
 class Calendar(unittest.TestCase):
     DAY = ("--start", "2026-12-24", "--end", "2026-12-25")
 
-    def list(self, service, *args):
+    def list(self, service, *args, through_gws=False):
         """(events, standard error, exit code) of `calendar list`."""
         api = load("google_api")
-        api._gws_binary = lambda: None
+        api._gws_binary = lambda: "gws" if through_gws else None
+        api._ensure_authenticated = lambda: None
+        api.subprocess = mock.Mock(run=gws(service))
         api.build_service = lambda *a: service
         out, err, code = io.StringIO(), io.StringIO(), 0
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out), \
@@ -235,9 +274,19 @@ class Calendar(unittest.TestCase):
     def test_all_reads_every_page(self):
         events = [timed(f"e{i}", f"2026-12-24T{i:02}:00:00+01:00", f"2026-12-24T{i:02}:30:00+01:00") for i in range(24)]
         others = [{"id": f"c{i}", "summary": f"c{i}", "selected": True} for i in range(4)]
-        service = FakeCalendar(*others, {"id": "me", "summary": "me", "selected": True, "events": events})
-        self.assertEqual(self.names(service), [f"e{i}" for i in range(24)])
-        self.assertEqual(self.names(service, *self.DAY, "--max", "3"), ["e0", "e1", "e2"])
+        calendars = (*others, {"id": "me", "summary": "me", "selected": True, "events": events})
+        self.assertEqual(self.names(FakeCalendar(*calendars)), [f"e{i}" for i in range(24)])
+        self.assertEqual(self.names(FakeCalendar(*calendars), *self.DAY, "--max", "3"), ["e0", "e1", "e2"])
+
+    def test_all_puts_a_whole_day_before_what_starts_at_midnight(self):
+        late = timed("mezzanotte", "2026-12-24T00:00:00+01:00", "2026-12-24T01:00:00+01:00")
+        whole = all_day("vigilia", "2026-12-24", "2026-12-25")
+        for first, second in ((late, whole), (whole, late)):  # whichever calendar is read first
+            with self.subTest(first["id"]):
+                self.assertEqual(self.names(FakeCalendar(
+                    {"id": "me", "summary": "me", "primary": True, "selected": True, "events": [first]},
+                    {"id": "family", "summary": "Famiglia", "selected": True, "timeZone": "Europe/Rome",
+                     "events": [second]})), ["vigilia", "mezzanotte"])
 
     def test_all_expands_recurring_events(self):
         day = timed("corso", "2026-12-24T18:00:00+01:00", "2026-12-24T19:00:00+01:00")
@@ -265,26 +314,28 @@ class Calendar(unittest.TestCase):
 
     def test_all_names_the_calendar_it_could_not_read(self):
         event = timed("a", "2026-12-24T09:00:00+01:00", "2026-12-24T10:00:00+01:00")
-        service = FakeCalendar({"id": "me", "summary": "me", "primary": True, "selected": True},
-                               {"id": "bad", "summary": "Palestra", "selected": True},
-                               {"id": "family", "summary": "Famiglia", "selected": True, "events": [event]},
-                               broken=("bad",))
-        events, err, code = self.list(service, "--calendar", "all", *self.DAY)
-        self.assertEqual([e["summary"] for e in events], ["a"])
-        self.assertEqual((err, code), ('Could not read the calendar "Palestra": no answer\n', 1))
+        # gws says why by itself, and what _run_gws raises then is an exit, not an exception.
+        for through_gws, said in ((False, 'Could not read the calendar "Palestra": no answer\n'),
+                                  (True, 'no answer\nCould not read the calendar "Palestra": 1\n')):
+            with self.subTest(through_gws=through_gws):
+                service = FakeCalendar({"id": "me", "summary": "me", "primary": True, "selected": True},
+                                       {"id": "bad", "summary": "Palestra", "selected": True},
+                                       {"id": "family", "summary": "Famiglia", "selected": True, "events": [event]},
+                                       broken=("bad",))
+                events, err, code = self.list(service, "--calendar", "all", *self.DAY, through_gws=through_gws)
+                self.assertEqual((err, code), (said, 1))
+                self.assertEqual([e["summary"] for e in events], ["a"])
 
     def test_all_with_nothing_in_it(self):
         self.assertEqual(self.names(FakeCalendar({"id": "me", "summary": "me", "selected": True})), [])
 
     def test_all_through_gws_gives_the_same(self):
-        service = FakeCalendar({"id": "me", "summary": "me", "selected": True, "events": [
-            all_day(f"e{i}", "2026-12-24", "2026-12-25") for i in range(5)]})
-        direct, _, _ = self.list(service, "--calendar", "all", *self.DAY)
-        api = load("google_api")
-        api._gws_binary = lambda: "gws"
-        api._run_gws = lambda parts, params: getattr(getattr(service, parts[1])(), parts[2])(**params).execute()
-        self.assertEqual(json.loads(run(api, "calendar", "list", "--calendar", "all", *self.DAY)), direct)
-        self.assertEqual(len(direct), 5)
+        calendar = {"id": "me", "summary": "me", "selected": True, "events": [
+            all_day(f"e{i}", "2026-12-24", "2026-12-25") for i in range(5)]}
+        direct, by_gws = (self.list(FakeCalendar(calendar), "--calendar", "all", *self.DAY, through_gws=through_gws)
+                          for through_gws in (False, True))
+        self.assertEqual(by_gws, direct)
+        self.assertEqual((len(direct[0]), *direct[1:]), (5, "", 0))
 
 
 def part(kind, content, **more):
