@@ -8,9 +8,9 @@ Updated: 2026-12-24.
 
 ## In progress: follow-up (approved 2026-12-24)
 
-- [ ] Second review of the fixes, then rewrite the public history and push.
 - [ ] After a few quiet days (from 2026-12-28): delete the copy of Hermes 0.22.5 and the audit
-      folder in `/root` on the box. The copy holds credentials.
+      folder in `/root` on the box, and the `*.pre-*-20261224` copies of `config.yaml` and
+      `cron/jobs.json` in `~/.hermes`. The copy holds credentials.
 
 ## Finance
 
