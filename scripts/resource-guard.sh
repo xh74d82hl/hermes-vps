@@ -43,7 +43,8 @@ esac
 [ "$ACTIVE" = "active" ] || msgs+=("Gateway non attivo: ${ACTIVE:-sconosciuto}")
 
 if [ -r "$ENVF" ] && command -v restic >/dev/null 2>&1; then
-  AGE="$(set -a; . "$ENVF"; set +a; HOME=/root restic snapshots --latest 1 --json 2>/dev/null | python3 -c '
+  # --no-lock: nothing here ever prunes, so reading is safe, and a lock left behind hides nothing.
+  AGE="$(set -a; . "$ENVF"; set +a; HOME=/root restic snapshots --no-lock --latest 1 --json 2>/dev/null | python3 -c '
 import sys, json, datetime
 try: s = json.load(sys.stdin)
 except Exception: raise SystemExit(0)

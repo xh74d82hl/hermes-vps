@@ -62,6 +62,10 @@ class DrillTest(unittest.TestCase):
         self.assertIn("Drill di ripristino ok", run.stdout)
         self.assertEqual(self.box.log("target-mode").strip(), "700")
 
+    def test_a_dead_lock_does_not_stop_it(self):
+        (self.box.root / "dead-lock").touch()
+        self.assertEqual(self.drill().returncode, 0)
+
     def test_corrupt_dump_other_than_state(self):
         dump = self.dumps / "finance_finance.db.dump"
         data = bytearray(dump.read_bytes())

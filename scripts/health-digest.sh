@@ -65,7 +65,7 @@ fi
 
 # --- backup: age of the newest snapshot, next scheduled run, next check of all the data
 if [ -r "$ENVF" ] && command -v restic >/dev/null 2>&1; then
-  AGE="$(set -a; . "$ENVF"; set +a; HOME=/root restic snapshots --latest 1 --json 2>/dev/null | python3 -c '
+  AGE="$(set -a; . "$ENVF"; set +a; HOME=/root restic snapshots --no-lock --latest 1 --json 2>/dev/null | python3 -c '
 import sys, json, datetime
 try: s = json.load(sys.stdin)
 except Exception: raise SystemExit(0)

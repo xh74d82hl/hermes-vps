@@ -82,6 +82,10 @@ class GuardTest(unittest.TestCase):
                 self.box.stub("restic", f"#!/bin/bash\n{restic}\n")
                 self.assertOneMessage(self.guard(), "Backup: non riesco a leggere l'ultimo snapshot")
 
+    def test_a_dead_lock_does_not_hide_the_snapshots(self):
+        (self.box.root / "dead-lock").touch()
+        self.assertEqual(self.guard(), [])
+
     def test_bank_session_without_a_valid_date(self):
         for data in ({}, {"access": {"valid_until": "soon"}}, {"access": {"valid_until": "2030-01-01"}}, []):
             with self.subTest(data=data):

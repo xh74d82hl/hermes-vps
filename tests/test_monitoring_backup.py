@@ -224,6 +224,24 @@ exit $rc
         jobs = f"{self.box.root}/home/hermes/jobs"
         self.assertFailedOnce(self.box.run(self.generate(jobs)), jobs)
 
+    def test_dead_lock_does_not_cost_the_night(self):
+        # A `restic check` that was killed leaves its lock, and it would block every later night.
+        (self.box.root / "dead-lock").touch()
+        run = self.box.run(self.generate())
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual([call.split()[0] for call in self.box.log("restic").splitlines()], ["unlock", "backup"])
+        self.assertNotIn("--remove-all", self.box.log("restic"))
+
+    def test_backup_goes_on_when_the_unlock_fails(self):
+        run = self.box.run(self.generate(), UNLOCK_RC="1")
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual(self.pings(), ["/start", ""])
+        self.assertEqual(self.box.log("restic").count("backup "), 1)
+
+    def test_backup_waits_for_the_monthly_check(self):
+        self.box.run(self.generate())
+        self.assertRegex(self.box.log("restic"), r"(?m)^backup --retry-lock 30m ")
+
     def test_restic_failure_is_reported_once(self):
         run = self.box.run(self.generate(), RESTIC_RC="3")
         self.assertFailedOnce(run, "restic")

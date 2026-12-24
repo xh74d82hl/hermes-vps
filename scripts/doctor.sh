@@ -221,7 +221,7 @@ case "$TIMERS" in *hermes-backup.timer*)  # with .timer: hermes-backup-check is 
   if [ -f /etc/hermes-backup.env ] && command -v restic >/dev/null 2>&1; then
     AGE_H="$(
       set -a; . /etc/hermes-backup.env; set +a
-      HOME=/root restic snapshots --latest 1 --json 2>/dev/null | python3 -c '
+      HOME=/root restic snapshots --no-lock --latest 1 --json 2>/dev/null | python3 -c '
 import sys, json, datetime
 try:
     snaps = json.load(sys.stdin)

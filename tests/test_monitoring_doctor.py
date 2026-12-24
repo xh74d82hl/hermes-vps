@@ -233,6 +233,10 @@ esac
         self.assertIn("  WARN  hermes-gateway-watch.timer not enabled (run scripts/install-ops.sh)", out)
         self.assertOneFail("last hermes-gateway-watch run failed", FAILED="hermes-gateway-watch.service")
 
+    def test_a_dead_lock_does_not_hide_the_snapshots(self):
+        (self.box.root / "dead-lock").touch()
+        self.assertIn("  OK    latest snapshot 0h old", self.doctor())
+
     def test_backup_check(self):
         self.assertIn("  OK    hermes-backup-check.timer enabled", self.doctor())
         out = self.doctor(DISABLED="hermes-backup-check.timer")

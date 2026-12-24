@@ -17,12 +17,13 @@ trap 'exit 1' INT TERM  # the start timeout sends TERM: still remove the restore
 # On stdout too, so the journal has the verdict even when the message is not delivered.
 note() { printf '%s\n' "$*"; printf '%s\n' "$*" | /usr/local/sbin/hermes-notify; }
 
-if ! restic snapshots --latest 1 >/dev/null 2>&1; then
+# --no-lock: nothing here ever prunes, so reading is safe, and a lock left behind stops nothing.
+if ! restic snapshots --no-lock --latest 1 >/dev/null 2>&1; then
   note "Drill di ripristino FALLITO: il repository non risponde."
   exit 1
 fi
 
-if ! restic restore latest --target "$TMP" --quiet; then
+if ! restic restore latest --target "$TMP" --quiet --no-lock; then
   note "Drill di ripristino FALLITO: restore non riuscito."
   exit 1
 fi
