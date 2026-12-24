@@ -58,13 +58,13 @@ No tables, no category list, no emoji: the dashboard carries the detail.
 | Fonte | Cos'è | Contiene |
 |---|---|---|
 | estratto PDF | una **fotografia** a una data, con saldo di chiusura | i movimenti contabilizzati fino a quel giorno |
-| feed Open Banking | il **flusso**, ogni sabato | anche righe arrivate dopo, verifiche carta a 0 €, trasferimenti interni con nomi inglesi (`To EUR`, `From Conto potenziato`) |
+| feed Open Banking | il **flusso**, ogni sabato | anche righe arrivate dopo, trasferimenti interni con nomi inglesi (`To EUR`, `From Conto potenziato`). Le verifiche carta a 0 € non vengono salvate |
 
 Quindi i totali di un periodo **possono legittimamente differire** dall'estratto: l'estratto non
 può conoscere ciò che è arrivato dopo. Non è un errore e non va "aggiustato" a mano.
 
 Il flag che conta è nel database, tabella `period`: `reconciled` 1 o 0 per mese, con la
-base usata (`saldo` o `totali`) e la data del controllo. `finance-ledger periods` lo mostra.
+base usata (`saldo`) e la data del controllo. `finance-ledger periods` lo mostra.
 Vale 1 solo se le righe di ogni estratto del mese tornano e almeno un saldo dato dalla banca è
 stato confrontato. Altrimenti è 0 e la nota dice perché: una differenza con la cifra esatta,
 oppure "non verificabile". `reconcile` lo riscrive ogni volta, quindi un 1 può tornare 0.
@@ -86,7 +86,8 @@ catena. Il lavoro dell'agente è **giudicare le coppie**:
 finance-ledger reconcile-link "<id api>" "<id estratto>"   # è lo stesso movimento
 ```
 
-Quello che resta non accoppiato è normale: verifiche a 0, movimenti interni, cose nuove. Non
+Quello che resta non accoppiato (movimenti interni, cose nuove) è normale solo se
+`finance-ledger check` non segnala una differenza: se la segnala, riportala con la cifra. Non
 marcare come duplicato ciò che non lo è: la riga sparisce dai totali.
 
 **Due controlli, due risposte diverse.** Non sono la stessa cosa e vanno detti separatamente:
@@ -128,7 +129,8 @@ attach that file. The path is in the `dashboard` field of the JSON.
 
 ## Guardare i dati quando servono
 
-The dashboard is a file, not a service. To browse it on demand:
+The dashboard is a file, not a service. **`serve` does not start at the moment** (it stops
+with an error): until it is fixed, attach the file in chat. To browse it on demand:
 
 ```bash
 # on the laptop
@@ -177,8 +179,9 @@ coprono, poi finance-ledger report." \
 ```
 
 Inside the job, work in **one payload, one decision**: `finance-ledger enrich --limit 15`
-runs the searches and returns every pending merchant with its evidence, so a single
-model call can classify them all:
+runs the searches and returns the 15 pending merchants with the highest spend, skipping
+those asked in the last 30 days, each with its evidence, so a single model call can
+classify them all:
 
 ```bash
 finance-ledger enrich --limit 15
