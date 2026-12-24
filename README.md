@@ -5,7 +5,9 @@ you talk to on Telegram. Built for one tenant per box: a second VPS for family o
 personality is the same repo with a different `vars.env`.
 
 Tested on **Debian 13** (2 vCPU / 3.8 GB RAM / 50 GB disk). It should also work on Debian 12 and
-Ubuntu 22.04+; the scripts only use `apt`, `systemd` and user services.
+Ubuntu 22.04+; the scripts only use `apt`, `systemd` and user services. The backup layer needs restic
+0.16 or later: Debian 13 and Ubuntu 24.04 have it, Debian 12 (0.14) and Ubuntu 22.04 (0.12) need one
+from [restic's own releases](https://github.com/restic/restic/releases).
 
 ## What you get
 

@@ -11,6 +11,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # actually installed without touching anything.
 DESTDIR="${DESTDIR:-}"
 if [ -z "$DESTDIR" ]; then
+  # The backup and the monthly check wait for each other with --retry-lock, new in 0.16.
+  FOUND="$(restic version 2>/dev/null | awk 'NR == 1 { print $2 }' || true)"
+  if [ "$(printf '0.16\n%s\n' "${FOUND:-0}" | sort -V | head -n 1)" != 0.16 ]; then
+    echo "restic 0.16 or later is needed, found ${FOUND:-none}. Nothing was changed." >&2
+    echo "Install a newer one from https://github.com/restic/restic/releases and run this again." >&2
+    exit 1
+  fi
   chmod 600 /etc/hermes-backup.env
 fi
 OUT="$DESTDIR/usr/local/sbin/hermes-backup"

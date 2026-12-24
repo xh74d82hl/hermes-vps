@@ -53,6 +53,7 @@ printf '%s\n' "$*" >> "$LOG/restic"
 case "$* " in *"--remove-all "*|"forget "*|"prune "*|"backup "*"--no-lock "*|"check "*"--no-lock "*)
   echo "refused by the stub: $*" >&2; exit 99 ;;
 esac
+if [ "$1" = version ]; then echo "restic ${RESTIC_VERSION:-0.18.0} compiled with go1.24.4 on linux/arm64"; exit; fi
 if [ "$1" = unlock ]; then
   [ "${UNLOCK_RC:-0}" != 0 ] || rm -f "$ROOT/dead-lock"
   exit "${UNLOCK_RC:-0}"
