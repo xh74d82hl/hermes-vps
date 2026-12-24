@@ -193,6 +193,11 @@ the end of this section, if you want them.
 - **Hermes 1.x no longer bundles the skill**: there it is an optional one. Do not install the stock
   copy over ours.
 
+Your own rules go in `references/personal.md`, beside the installed skill: what the brief should look
+at, what the agent may write without asking. The skill reads that file first and it wins over the
+general text. It exists only on the box: git ignores it, `install-google.sh` and `verify-deploy.sh`
+leave it alone, and the nightly backup saves it with the rest of `~/.hermes`.
+
 ### Steps
 
 1. <https://console.cloud.google.com> → new project (e.g. `hermes-agent`).

@@ -76,6 +76,12 @@ class Verify(unittest.TestCase):
             self.box.at(path).chmod(mode)
         self.assertEqual(self.verify().returncode, 0)
 
+    def test_the_owners_personal_rules_are_not_drift(self):
+        self.box.at(f"{SKILLS}/google-workspace/references/personal.md").write_text(f"{MARKER}\n")
+        done = self.verify()
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertNotIn("personal.md", done.stdout + done.stderr)
+
     def test_missing_directory(self):
         path = f"{SCRIPTS}/reminders"
         self.box.at(path).rmdir()

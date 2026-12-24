@@ -144,8 +144,9 @@ class GoogleSkill(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.box.files(), before)
 
-    def test_backups_and_credentials_beside_it_stay_as_they_are(self):
+    def test_personal_rules_backups_and_credentials_beside_it_stay_as_they_are(self):
         kept = [self.box.at(p) for p in (
+            f"{GOOGLE}/references/personal.md",  # the owner's rules, never in the repo
             f"{GOOGLE}/SKILL.md.bak", f"{GOOGLE}/scripts/google_api.py.bak.1",
             f"{SKILLS}/../../google_token.json", f"{SKILLS}/../../google_client_secret.json")]
         for path in kept:
