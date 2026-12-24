@@ -1176,23 +1176,27 @@ def tasks_lists(args):
 
 def tasks_list(args):
     service = _tasks_service()
-    show = "true" if args.all else "false"
-    res = service.tasks().list(
-        tasklist=args.list_id, maxResults=args.max,
-        showCompleted=show, showHidden=show,
-    ).execute()
-    out = []
-    for t in res.get("items", []):
-        if not args.all and t.get("status") == "completed":
-            continue
-        out.append({
-            "id": t.get("id", ""),
-            "title": t.get("title", ""),
-            "notes": t.get("notes", ""),
-            "due": (t.get("due") or "")[:10],
-            "status": t.get("status", ""),
-        })
-    print(json.dumps(out, indent=2, ensure_ascii=False))
+    out, token = [], None
+    while True:
+        res = service.tasks().list(
+            tasklist=args.list_id, maxResults=100, pageToken=token,
+            # Real booleans: the client library turns the text "false" into true.
+            showCompleted=args.all, showHidden=args.all,
+        ).execute()
+        for t in res.get("items", []):
+            if not args.all and t.get("status") == "completed":
+                continue
+            out.append({
+                "id": t.get("id", ""),
+                "title": t.get("title", ""),
+                "notes": t.get("notes", ""),
+                "due": (t.get("due") or "")[:10],
+                "status": t.get("status", ""),
+            })
+        token = res.get("nextPageToken")
+        if not token or (args.max and len(out) >= args.max):
+            break
+    print(json.dumps(out[:args.max or None], indent=2, ensure_ascii=False))
 
 
 def tasks_create(args):
@@ -1424,7 +1428,7 @@ def main():
 
     p = tk_sub.add_parser("list", help="Open tasks")
     p.add_argument("--list-id", default="@default")
-    p.add_argument("--max", type=int, default=100)
+    p.add_argument("--max", type=int, default=0, help="Stop after this many (default: all)")
     p.add_argument("--all", action="store_true", help="Include completed tasks")
     p.set_defaults(func=tasks_list)
 
