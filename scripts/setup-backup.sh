@@ -94,7 +94,7 @@ systemctl daemon-reload
 set -a; . /etc/hermes-backup.env; set +a
 restic snapshots >/dev/null 2>&1 || restic init
 systemctl enable --now hermes-backup.timer
-echo "Test now: sudo systemctl start hermes-backup.service && sudo restic -r \$RESTIC_REPOSITORY snapshots"
+echo "Test now: sudo systemctl start hermes-backup.service && sudo bash -c 'set -a; . /etc/hermes-backup.env; set +a; restic snapshots'"
 echo "SAVE RESTIC_PASSWORD in your password manager: without it the backup is unrecoverable."
 if grep -q '^HEARTBEAT_URL=.' /etc/hermes-backup.env 2>/dev/null; then
   echo "Heartbeat: configured — silence from the external service now means the VPS is dead."

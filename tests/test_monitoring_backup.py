@@ -148,6 +148,19 @@ class BackupTest(unittest.TestCase):
     def test_locked_database_gets_time(self):
         self.assertIn(".timeout 30000", self.generate().read_text(encoding="utf-8"))
 
+    def test_printed_test_command_works(self):
+        # Run what the installer tells the owner to paste, with a restic that wants credentials.
+        self.box.write("etc/hermes-backup.env", "RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=p\n")
+        self.box.stub("systemctl", '#!/bin/bash\necho "$*" >> "$LOG/systemctl"\n')
+        self.box.stub("restic", '#!/bin/bash\n[ -n "$RESTIC_REPOSITORY" ] && [ -n "$RESTIC_PASSWORD" ]'
+                                ' && [ "$*" = snapshots ] && echo listed\n')
+        setup = self.box.script("setup-backup.sh").read_text(encoding="utf-8")
+        hint, = (line for line in setup.splitlines() if line.startswith('echo "Test now: '))
+        printed = self.box.run("-c", hint).stdout.removeprefix("Test now: ")
+        run = self.box.run("-c", printed)
+        self.assertEqual((run.returncode, run.stdout), (0, "listed\n"), printed + run.stderr)
+        self.assertEqual(self.box.log("systemctl"), "start hermes-backup.service\n")
+
     def test_reinstall_does_not_truncate_the_running_script(self):
         out = self.generate()
         with out.open(encoding="utf-8") as running:
