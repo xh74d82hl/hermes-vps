@@ -229,12 +229,17 @@ sudo systemctl start hermes-backup.service     # 10-25 seconds
 sudo bash -c 'set -a; . /etc/hermes-backup.env; set +a; restic snapshots'
 ```
 
-## Sanity check once a month
+## Is the repository still sound?
+
+`hermes-backup-check.timer` asks on the 15th of every month: `restic check --read-data` downloads the
+whole repository (about 400 MB) and verifies every byte against bit rot. It says nothing when all is
+well; a failure arrives as a Telegram alert. To ask now, for example before risky work:
 
 ```bash
-sudo bash -c 'set -a; . /etc/hermes-backup.env; set +a; restic check --read-data-subset=50M'
-sudo systemctl list-timers hermes-backup.timer
+sudo systemctl start hermes-backup-check.service; echo $?         # 0 = sound
+sudo journalctl -u hermes-backup-check.service -n 30 --no-pager   # otherwise, what restic said
+sudo systemctl list-timers 'hermes-backup*'
 ```
 
-`restic check` verifies the repository against bit rot; `--read-data-subset` keeps it from
-downloading the whole archive.
+If it names damaged packs, delete nothing by hand: restic prints the repair commands and the guide to
+read before running them.

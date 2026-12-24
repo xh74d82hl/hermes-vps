@@ -21,13 +21,14 @@ Ubuntu 22.04+; the scripts only use `apt`, `systemd` and user services.
 | Voice out | Microsoft Edge neural voices (free, no key) — available on demand and to scheduled jobs |
 | Schedule | A 07:00 daily brief (unread mail + today's calendar) delivered to Telegram |
 | Backups | Optional nightly encrypted [restic](https://restic.net) backup to Backblaze B2 or any S3-compatible bucket |
-| Alerts | Telegram message when a system unit fails (backup, bank sync, checks), via a dedicated bot. The gateway is a user service that systemd restarts, with no alert of its own: the 08:00 guard reports it when it is down |
+| Alerts | Telegram message when a system unit fails (backup, bank sync, checks), via a dedicated bot. The gateway is a user service that systemd restarts: a check every 5 minutes says when it stays down or loses Telegram, and when it is back |
 | Reminders | "Ricordami di…" → Google Calendar event or Task + a Telegram message at the right minute |
 | Statements | Bank statement PDF in chat → ledger reconciled against the saldo, categories, dashboard |
 ### What runs on its own
 
 | When | What | Needs |
 |---|---|---|
+| every 5 minutes | gateway watch: one message when the gateway is stopped or cut off from Telegram, one when it is back | none |
 | 07:00 daily | morning brief (mail, calendar, up to three actions) | Google auth |
 | 07:15 daily | the same brief as a Telegram voice note | edge-tts |
 | 08:00 daily | resource guard: disk, memory, gateway, backup age, Google login, bank consent expiry. Silent unless a threshold is crossed | none |
@@ -36,6 +37,7 @@ Ubuntu 22.04+; the scripts only use `apt`, `systemd` and user services.
 | Saturday 08:30 | bank sync via Enable Banking: transactions into the ledger, balances refreshed | Revolut consent (renews every ~6 months) |
 | Sunday 09:00 | weekly health digest: doctor, cron, backups, resources, auth | none |
 | quarterly, 1st at 04:30 | restore drill: restore the newest snapshot and verify it | restic |
+| 15th of the month, 04:30 | backup check: download and verify the whole repository. Silent when it is sound | restic |
 | 03:30 daily | encrypted restic backup + heartbeat ping | restic, B2 |
 | on failure of a system unit | Telegram alert with the last journal lines | systemd |
 
@@ -73,7 +75,7 @@ sudo /opt/hermes-vps/scripts/install-hermes.sh
 ```
 
 Keep `AGENT_USER=hermes` and the path `/opt/hermes-vps`: `resource-guard.sh`, `health-digest.sh`,
-`notify.sh` and `hermes-bank-sync.service` have them written in.
+`gateway-watch.sh`, `notify.sh` and `hermes-bank-sync.service` have them written in.
 
 Then follow **[SETUP.md](SETUP.md)** step by step: Hermes setup, Telegram, model, Google,
 voice, the 07:00 job and backups. **[TROUBLESHOOTING.md](TROUBLESHOOTING.md)** collects the
@@ -94,12 +96,13 @@ scripts/install-alerts.sh Telegram alerts when a unit fails (dedicated bot)
 scripts/install-reminders.sh  reminders that fire without the model + Calendar/Tasks mirror
 scripts/install-google.sh     our copy of the Google skill: narrower scopes + Google Tasks
 scripts/install-finance.sh    statement PDFs -> reconciled ledger + dashboard (Telegram upload)
-scripts/install-ops.sh        weekly health digest, daily resource guard, quarterly restore drill
+scripts/install-ops.sh        gateway watch, resource guard, health digest, backup check, restore drill
 scripts/doctor.sh         read-only health check of the whole box
 scripts/verify-deploy.sh  installed files against this repo, exit 1 on drift
 skills/                   the skills the installers copy: finance, intake, reminders, voice-brief,
                           google-workspace
-systemd/                  services + timers: backup, bank sync, guard, health, drill; alert template
+systemd/                  services + timers: backup, backup check, bank sync, gateway watch, guard, health,
+                          drill; alert template
 examples/                 config snippets, venv wrapper, morning-brief prompt
 tests/                    unit tests for the scripts (no root, no server)
 Makefile                  `make test`; `make verify` = verify-deploy.sh, where make is installed

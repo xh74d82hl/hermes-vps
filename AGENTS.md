@@ -68,6 +68,7 @@ Never write into the clone by hand: a dirty clone stops the next pull.
 
 | When | What |
 |---|---|
+| every 5 minutes | gateway watch: one message when it is stopped or cut off from Telegram for two checks in a row, one when it is back. It restarts nothing |
 | 03:30 daily | restic backup to B2, heartbeat ping |
 | 07:00 daily | morning brief (mail, calendar, up to three actions) |
 | 07:15 daily | the same brief rewritten for voice, sent as a voice note |
@@ -76,20 +77,28 @@ Never write into the clone by hand: a dirty clone stops the next pull.
 | Mon 08:00 | finance: classify new merchants, then reconcile, review, report |
 | 1st of month 09:00 | recurring charges and category anomalies |
 | Sun 09:00 | health digest (doctor, cron, backups, resources, auth) |
+| 15th of the month 04:30 | backup check: `restic check` downloads and verifies the whole repository. Silent when it is sound |
 | quarterly, 1st 04:30 | restore drill |
 | on failure of a system unit | Telegram alert with the last journal lines |
 
-- **Every scheduled service has a start timeout**, so a hang becomes a failure and alerts: backup 2 h, drill
-  30 min, guard, health and bank sync 10 min.
-- **The gateway has no failure alert**: it is a user service that systemd restarts, and the 08:00
-  guard reports it when it is down.
+- **Every scheduled service has a start timeout**, so a hang becomes a failure and alerts: backup 2 h, backup
+  check 1 h, drill 30 min, guard, health and bank sync 10 min, gateway watch 3 min.
+- **The gateway is a user service**, so `OnFailure=` does not cover it: systemd restarts it, and the
+  gateway watch tells when that was not enough. It asks systemd for the unit and reads the Telegram
+  state in `~/.hermes/gateway_state.json`; a file it cannot read is a line in the journal, not an
+  alert. An open outage is one line in `/var/lib/hermes-gateway-watch/outage`. The 08:00 guard still
+  reports a gateway that is not active.
+- **The gateway watch leaves no trace in the journal when all is well**: `systemctl list-timers
+  hermes-gateway-watch.timer` shows that it runs. Its own failures alert at most once every six
+  hours, those of the other units once every five minutes.
 - **A pending reboot** (unattended upgrades) shows up as a `WARN` in `doctor.sh`, so in the Sunday
   digest too. It is not a failure: pick a quiet moment and reboot.
 
 ## Updating Hermes
 
-By hand, and ask first: the gateway stops meanwhile. `updates.pre_update_backup` is off, so Hermes
-keeps no copy of its own. Before a big jump, make one; as the admin:
+By hand, and ask first: the gateway stops meanwhile. Past five to ten minutes the gateway watch says
+so, and then says when it is back: expected. `updates.pre_update_backup` is off, so Hermes keeps no
+copy of its own. Before a big jump, make one; as the admin:
 
 ```bash
 as_agent() { echo "$1" | sudo -n -iu hermes env HOME=/home/hermes XDG_RUNTIME_DIR=/run/user/1001 \
