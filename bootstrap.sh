@@ -31,7 +31,9 @@ if ! id "$ADMIN_USER" >/dev/null 2>&1; then adduser --disabled-password --gecos 
 usermod -aG sudo "$ADMIN_USER"
 install -d -m 700 -o "$ADMIN_USER" -g "$ADMIN_USER" "/home/$ADMIN_USER/.ssh"
 AK="/home/$ADMIN_USER/.ssh/authorized_keys"
-touch "$AK"; grep -qxF "$ADMIN_SSH_PUBKEY" "$AK" || echo "$ADMIN_SSH_PUBKEY" >> "$AK"
+touch "$AK"
+[ -z "$(tail -c 1 "$AK")" ] || echo >> "$AK"   # no final newline: our key would join the last one
+grep -qxF "$ADMIN_SSH_PUBKEY" "$AK" || echo "$ADMIN_SSH_PUBKEY" >> "$AK"
 chown "$ADMIN_USER:$ADMIN_USER" "$AK"; chmod 600 "$AK"
 # Passwordless sudo is convenient but only the admin (never the agent) gets it.
 echo "$ADMIN_USER ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/90-$ADMIN_USER"; chmod 440 "/etc/sudoers.d/90-$ADMIN_USER"
