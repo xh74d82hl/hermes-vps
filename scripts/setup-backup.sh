@@ -45,13 +45,29 @@ declare -A known=()
 scan=ok
 mapfile -d '' -t dbs < <(find "\$SRC" -name '*.db' -not -path '*/hermes-agent/*' -print0)
 wait "\$!" || { scan=incomplete; failed+=("database scan"); }
+new="\$DUMP/.new"
 for db in "\${dbs[@]}"; do
-  out="\$DUMP/\$(echo "\${db#\$SRC/}" | tr '/' '_').dump"
+  name="\${db#\$SRC/}"
+  out="\$DUMP/\$(echo "\$name" | tr '/' '_').dump"
   known["\$out"]=1
-  # Wait for a writer to finish; chmod because dumps from older versions were 0644.
-  if sqlite3 "\$db" ".timeout 30000" ".backup '\$out'"; then chmod 600 "\$out"
-  else failed+=("database \${db#\$SRC/}"); fi
+  check=""
+  rm -f "\$new" "\$new"-*
+  # .backup copies a damaged page and exits 0, so the copy must pass the drill's own check
+  # before it replaces the last good one. The timeout waits for a writer to finish.
+  # The rm drops the -wal/-shm of an interrupted sqlite3: beside a new dump they could spoil it.
+  if sqlite3 "\$db" ".timeout 30000" ".backup '\$new'" \\
+    && check="\$(sqlite3 "\$new" 'PRAGMA integrity_check(1);' 2>&1)" && [ "\$check" = ok ] \\
+    && rm -f "\$out-wal" "\$out-shm" && mv -f "\$new" "\$out"; then
+    continue
+  fi
+  [ -z "\$check" ] || echo "\$name: copy rejected: \${check//\$'\\n'/ }" >&2
+  if [ -s "\$out" ]; then
+    failed+=("database \$name (its dump is from an earlier night: \$(date -r "\$out" +%F))")
+  else
+    failed+=("database \$name (no earlier dump)")
+  fi
 done
+rm -f "\$new" "\$new"-*
 # The agent's work folder is optional: unlike a listed path, its absence is not a failure.
 JOBS="/home/$AGENT_USER/jobs"
 extra=()

@@ -1,6 +1,7 @@
 """The nightly backup that setup-backup.sh generates: one bad input must not cost the night."""
 
 import os
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -24,6 +25,22 @@ def make_db(path: Path) -> None:
         con.execute("CREATE TABLE t (x)")
         con.execute("INSERT INTO t VALUES (42)")
     con.close()
+
+
+def make_big_db(path: Path) -> None:
+    """Enough pages to damage one in the middle and leave the header alone."""
+    path.unlink(missing_ok=True)
+    with sqlite3.connect(path) as con:
+        con.execute("PRAGMA journal_mode=WAL")  # like the live ones, so the copies say WAL too
+        con.execute("CREATE TABLE t (x)")
+        con.executemany("INSERT INTO t VALUES (?)", [("row" * 100,)] * 200)
+    con.close()
+
+
+def damage_a_page(path: Path) -> None:
+    with path.open("r+b") as f:
+        f.seek(3 * 4096)
+        f.write(b"\xff" * 4096)
 
 
 class BackupTest(unittest.TestCase):
@@ -81,6 +98,77 @@ class BackupTest(unittest.TestCase):
         self.assertTrue((self.dumps / "state.db.dump").exists())
         self.assertTrue((self.dumps / "finance_finance.db.dump").exists())
         self.assertFailedOnce(run, "aaa.db")
+
+    def test_page_damage_keeps_the_last_good_dump(self):
+        # sqlite3 .backup copies a damaged page and exits 0: only a check of the copy sees it.
+        script = self.generate()
+        state, finance = self.box.hermes / "state.db", self.box.hermes / "finance/finance.db"
+        make_big_db(state)
+        self.assertEqual(self.box.run(script).returncode, 0)
+        dump = self.dumps / "state.db.dump"
+        good, made = dump.read_bytes(), time.time() - 2 * 86400
+        os.utime(dump, (made, made))
+        for log in ("curl", "restic"):
+            (self.box.root / "log" / log).unlink()
+
+        damage_a_page(state)
+        with sqlite3.connect(finance) as con:
+            con.execute("INSERT INTO t VALUES (43)")
+        con.close()
+        run = self.box.run(script)
+        night = time.strftime("%Y-%m-%d", time.localtime(made))
+        self.assertFailedOnce(run, f"database state.db (its dump is from an earlier night: {night})")
+        self.assertNotIn("finance", run.stderr)
+        self.assertEqual(dump.read_bytes(), good)
+        self.assertEqual(self.box.log("restic").count("backup "), 1)
+        with sqlite3.connect(self.dumps / "finance_finance.db.dump") as con:
+            self.assertEqual(con.execute("SELECT x FROM t").fetchall(), [(42,), (43,)])
+        con.close()
+        self.assertEqual(sorted(p.name for p in self.dumps.iterdir()),
+                         ["finance_finance.db.dump", "state.db.dump"])
+
+    def test_page_damage_on_the_first_night(self):
+        make_big_db(self.box.hermes / "state.db")
+        damage_a_page(self.box.hermes / "state.db")
+        self.assertFailedOnce(self.box.run(self.generate()), "database state.db (no earlier dump)")
+        self.assertEqual([p.name for p in self.dumps.iterdir()], ["finance_finance.db.dump"])
+
+    def test_check_leaves_nothing_beside_the_dumps(self):
+        # Worst case: every sqlite3 call dies on exit and leaves its -wal and -shm behind.
+        make_big_db(self.box.hermes / "state.db")
+        sqlite = Path(shutil.which("sqlite3", path=f"{self.box.root}/bin:/usr/bin:/bin"))
+        if sqlite.is_relative_to(self.box.root):
+            sqlite = sqlite.rename(sqlite.with_name("sqlite3-stand-in"))
+        self.box.stub("sqlite3", f"""#!/bin/bash
+"{sqlite}" "$@"; rc=$?
+for a in "$@"; do
+  f="${{a#.backup \\'}}"; f="${{f%\\'}}"
+  case "$f" in "$ROOT"/var/backups/*) touch "$f-wal" "$f-shm" ;; esac
+done
+exit $rc
+""")
+        script = self.generate()
+        for night in (1, 2):
+            with self.subTest(night=night):
+                self.assertEqual(self.box.run(script).returncode, 0)
+                self.assertEqual(sorted(p.name for p in self.dumps.iterdir()),
+                                 ["finance_finance.db.dump", "state.db.dump"])
+
+    def test_leftovers_of_an_interrupted_run(self):
+        self.dumps.mkdir(parents=True)
+        for name in (".new", ".new-wal", "state.db.dump-wal", "state.db.dump-shm"):
+            (self.dumps / name).write_text("half written, " * 100)
+        run = self.box.run(self.generate())
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(sorted(p.name for p in self.dumps.iterdir()),
+                         ["finance_finance.db.dump", "state.db.dump"])
+
+    def test_dump_left_readable_by_an_older_version(self):
+        script = self.generate()
+        self.box.run(script)
+        (self.dumps / "state.db.dump").chmod(0o644)
+        self.box.run(script)
+        self.assertEqual((self.dumps / "state.db.dump").stat().st_mode & 0o777, 0o600)
 
     def test_missing_extra_path_is_reported(self):
         run = self.box.run(self.generate(f"{self.box.root}/gone"))

@@ -6,7 +6,9 @@ import os
 import shutil
 import unittest
 
-from monitoring.sandbox import Sandbox
+from monitoring.sandbox import Sandbox, snapshot_aged
+
+PID = 4242
 
 
 def in_days(days: int) -> str:
@@ -18,25 +20,26 @@ class GuardTest(unittest.TestCase):
     def setUp(self):
         self.box = Sandbox()
         self.addCleanup(self.box.close)
-        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        self.box.stub("restic", f"#!/bin/bash\necho '{json.dumps([{'time': now}])}'\n")
-        self.box.stub("df", "#!/bin/bash\nprintf 'h\\n/dev/x 1 1 1 10%% /\\n'\n")
-        self.box.stub("free", "#!/bin/bash\necho 'Mem: 1 1 1 1 1 4000'\n")
+        self.box.host()
         self.box.stub("hermes-python", '#!/bin/bash\nexit "${GOOGLE_RC:-0}"\n')
         self.box.write("etc/hermes-backup.env", "X=1\n")
         self.box.write("home/hermes/.hermes/google_token.json", "{}")
         self.session({"access": {"valid_until": in_days(90)}})
-        self.gateway(os.getpid())
+        self.gateway(PID)
+        self.box.process(PID, 590)
         self.script = self.box.script("resource-guard.sh")
 
     def session(self, data) -> None:
         self.box.write("home/hermes/.hermes/enablebanking/session.json", json.dumps(data))
 
     def gateway(self, pid: int, state: str = "active") -> None:
+        # MemoryCurrent counts file cache as well: 5 GB here, so using it would raise an alarm.
         self.box.stub("systemctl", f'#!/bin/bash\ncase "$*" in *MainPID*) echo {pid} ;; '
+                                   "*MemoryCurrent*) echo 5368709120 ;; "
                                    f"*is-active*) echo {state} ;; esac\n")
 
     def guard(self, **env) -> list[str]:
+        (self.box.root / "log/notify").unlink(missing_ok=True)
         run = self.box.run(self.script, **env)
         self.assertEqual(run.returncode, 0, run.stderr)
         return [line for line in self.box.log("notify").splitlines() if line.startswith("- ")]
@@ -74,13 +77,34 @@ class GuardTest(unittest.TestCase):
     def test_bank_session_without_a_valid_date(self):
         for data in ({}, {"access": {"valid_until": "soon"}}, {"access": {"valid_until": "2030-01-01"}}, []):
             with self.subTest(data=data):
-                (self.box.root / "log/notify").unlink(missing_ok=True)
                 self.session(data)
                 self.assertOneMessage(self.guard(), "Consenso bancario non verificabile")
 
-    def test_bank_consent_about_to_expire(self):
-        self.session({"access": {"valid_until": in_days(10)}})
-        self.assertOneMessage(self.guard(), "Consenso bancario in scadenza tra 10 giorni")
+    # The last quiet value and the first alarming one: these limits are deliberate (AGENTS.md).
+
+    def test_disk_threshold(self):
+        self.assertEqual(self.guard(T_DISK="84"), [])
+        self.assertOneMessage(self.guard(T_DISK="85"), "Disco al 85% (soglia 85%)")
+
+    def test_available_memory_threshold(self):
+        self.assertEqual(self.guard(T_MEM="251"), [])
+        self.assertOneMessage(self.guard(T_MEM="250"), "Memoria disponibile 250 MB (soglia 250)")
+
+    def test_gateway_memory_threshold_is_on_rss_anon(self):
+        self.box.process(PID, 699)
+        self.assertEqual(self.guard(), [])
+        self.box.process(PID, 700)
+        self.assertOneMessage(self.guard(), "Gateway a 700 MB (soglia 700)")
+
+    def test_backup_age_threshold(self):
+        self.assertEqual(self.guard(**snapshot_aged(26)), [])
+        self.assertOneMessage(self.guard(**snapshot_aged(27)), "Backup fermo da 27h (soglia 26h)")
+
+    def test_bank_consent_threshold(self):
+        self.session({"access": {"valid_until": in_days(22)}})
+        self.assertEqual(self.guard(), [])
+        self.session({"access": {"valid_until": in_days(21)}})
+        self.assertOneMessage(self.guard(), "Consenso bancario in scadenza tra 21 giorni")
 
     def test_google_token_age_does_not_matter(self):
         os.utime(self.box.hermes / "google_token.json", (0, 0))

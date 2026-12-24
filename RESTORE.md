@@ -214,6 +214,9 @@ Put it back only with the gateway stopped, owned by the agent and `0600`, then d
 | `/var/backups/hermes-dbs/` | consistent `.db.dump` copies of every SQLite database under `.hermes/`, sessions included |
 | `BACKUP_EXTRA_PATHS` from `vars.env` | whatever else you listed (e.g. `/opt/hermes-vps/vars.env`) |
 
+A database that cannot be copied, or whose copy fails its integrity check, keeps its last good dump.
+That night's alert names the database and the date of the dump the snapshot carries.
+
 Not included: `hermes-agent/` (source, re-downloaded), `tools/` and `installs/` (runtimes),
 `logs/`, the caches, and the two `/etc/hermes-*.env` files. That is why a snapshot is ~107 MB
 instead of ~1 GB.
