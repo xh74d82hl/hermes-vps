@@ -42,7 +42,12 @@ class BackupCheckTest(unittest.TestCase):
 
     def test_reads_everything_and_waits_for_a_running_backup(self):
         self.box.run(self.script)
-        self.assertEqual(self.box.log("restic"), "check --read-data --retry-lock 15m\n")
+        self.assertEqual(self.box.log("restic").splitlines()[-1], "check --read-data --retry-lock 15m")
+
+    def test_clears_dead_locks_first_and_never_one_in_use(self):
+        # Without options `unlock` removes only stale locks; --remove-all would take a live one too.
+        self.box.run(self.script)
+        self.assertEqual(self.box.log("restic").splitlines()[0], "unlock")
 
     def test_restic_gets_the_credentials_and_roots_home(self):
         self.box.run(self.script)
