@@ -139,10 +139,17 @@ esac
                 self.assertIn(f"  OK    {path.name} 600", self.doctor())
 
     def test_pending_reboot(self):
+        # A new kernel package rewrites the flag: born 68 days ago, modified 7 days ago.
         flag = self.box.write("run/reboot-required", "")
-        os.utime(flag, (time.time() - 3 * 86400 - 60,) * 2)
-        out = self.doctor()
-        self.assertRegex(out, rf"  WARN  reboot required .*3 day.*{re.escape(os.uname().release)}")
+        now = int(time.time()) - 60
+        os.utime(flag, (now - 7 * 86400,) * 2)
+        self.box.stub("stat", '#!/bin/bash\n[ "$2" = %W ] && { echo "$BIRTH"; exit; }\n'
+                              f'exec {shutil.which("stat")} "$@"\n')
+        # 0 or "-" is how stat says the filesystem does not record a birth time.
+        for birth, days in ((now - 68 * 86400, 68), (0, 7), ("-", 7), ("", 7)):
+            with self.subTest(birth=birth):
+                self.assertRegex(self.doctor(BIRTH=str(birth)),
+                                 rf"  WARN  reboot required for {days} day.*{re.escape(os.uname().release)}")
 
     def test_fail2ban_inactive(self):
         self.assertOneFail("fail2ban", F2B_RC="3")

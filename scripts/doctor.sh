@@ -24,7 +24,10 @@ free -h | sed -n '1,2p' | sed 's/^/  /'
 df -h / | tail -1 | sed 's/^/  /'
 [ -n "$(swapon --show 2>/dev/null)" ] && ok "swap active" || bad "no swap"
 if [ -e /run/reboot-required ]; then
-  warn "reboot required for $(( ( $(date +%s) - $(stat -c %Y /run/reboot-required) ) / 86400 )) day(s) (running kernel $(uname -r))"
+  # Birth, not mtime: every new kernel package rewrites the file and would restart the count.
+  REBOOT_SINCE="$(stat -c %W /run/reboot-required 2>/dev/null || true)"
+  case "$REBOOT_SINCE" in ''|0|*[!0-9]*) REBOOT_SINCE="$(stat -c %Y /run/reboot-required)" ;; esac
+  warn "reboot required for $(( ( $(date +%s) - REBOOT_SINCE ) / 86400 )) day(s) (running kernel $(uname -r))"
 else
   ok "no reboot pending"
 fi
