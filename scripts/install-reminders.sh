@@ -29,8 +29,9 @@ log "Checking the skills for edits made on the box"
 bash "$HERE/scripts/install-skill-guard.sh" "$OUT/.hermes/skills/productivity" reminders voice-brief
 
 log "CLI"
+# -T: a link to a directory planted at the destination is replaced, not followed.
 install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT/.hermes/scripts"
-install -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
+install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
   "$HERE/scripts/hermes-remind.py" "$OUT/.hermes/scripts/hermes-remind.py"
 echo "$AGENT_HOME/.hermes/scripts/hermes-remind.py"
 
@@ -61,7 +62,7 @@ chmod 755 "$DESTDIR/usr/local/bin/hermes-remind"
 
 log "Skill"
 install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT/.hermes/skills/productivity/reminders"
-install -o "$AGENT_USER" -g "$AGENT_USER" -m 644 \
+install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 644 \
   "$HERE/skills/reminders/SKILL.md" "$OUT/.hermes/skills/productivity/reminders/SKILL.md"
 echo "$AGENT_HOME/.hermes/skills/productivity/reminders/SKILL.md"
 
@@ -69,12 +70,12 @@ log "Per-reminder wrapper dir"
 install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 700 "$OUT/.hermes/scripts/reminders"
 
 log "Voice brief"
-install -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
+install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
   "$HERE/scripts/brief-speak.sh" "$OUT/.hermes/scripts/brief-speak.sh"
-install -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
+install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
   "$HERE/scripts/brief-latest.sh" "$OUT/.hermes/scripts/brief-latest.sh"
 install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT/.hermes/skills/productivity/voice-brief"
-install -o "$AGENT_USER" -g "$AGENT_USER" -m 644 \
+install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 644 \
   "$HERE/skills/voice-brief/SKILL.md" "$OUT/.hermes/skills/productivity/voice-brief/SKILL.md"
 echo "$AGENT_HOME/.hermes/scripts/brief-speak.sh"
 

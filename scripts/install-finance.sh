@@ -20,8 +20,9 @@ log "Checking the skills for edits made on the box"
 bash "$HERE/scripts/install-skill-guard.sh" "$OUT/.hermes/skills/productivity" finance intake
 
 log "CLI"
+# -T: a link to a directory planted at the destination is replaced, not followed.
 install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT/.hermes/scripts"
-install -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
+install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
   "$HERE/scripts/finance-ledger.py" "$OUT/.hermes/scripts/finance-ledger.py"
 echo "$AGENT_HOME/.hermes/scripts/finance-ledger.py"
 
@@ -36,7 +37,7 @@ chmod 755 "$DESTDIR/usr/local/bin/finance-ledger"
 log "Skills"
 for skill in finance intake; do
   install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT/.hermes/skills/productivity/$skill"
-  install -o "$AGENT_USER" -g "$AGENT_USER" -m 644 \
+  install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 644 \
     "$HERE/skills/$skill/SKILL.md" "$OUT/.hermes/skills/productivity/$skill/SKILL.md"
 done
 
