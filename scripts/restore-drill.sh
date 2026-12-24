@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Quarterly restore drill: a backup nobody restores is a hope, not a backup.
-# Restores the newest snapshot into a temp dir, verifies the config and the SQLite
+# Restores the newest snapshot into a temp dir, verifies the config and every SQLite
 # dump, reports one line, then deletes everything.
 set -uo pipefail
 
@@ -12,8 +12,10 @@ export HOME=/root
 
 TMP="$(mktemp -d /tmp/hermes-drill.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
+trap 'exit 1' INT TERM  # the start timeout sends TERM: still remove the restored secrets
 
-note() { printf '%s\n' "$*" | /usr/local/sbin/hermes-notify; }
+# On stdout too, so the journal has the verdict even when the message is not delivered.
+note() { printf '%s\n' "$*"; printf '%s\n' "$*" | /usr/local/sbin/hermes-notify; }
 
 if ! restic snapshots --latest 1 >/dev/null 2>&1; then
   note "Drill di ripristino FALLITO: il repository non risponde."
@@ -27,24 +29,41 @@ fi
 
 FILES="$(find "$TMP" -type f | wc -l)"
 CONFIG="$(find "$TMP" -name config.yaml -path '*/.hermes/*' | head -1)"
-DUMP="$(find "$TMP" -name 'state.db*.dump' | head -1)"
+mapfile -d '' -t DUMPS < <(find "$TMP" -type f -name '*.dump' -print0)
+STATE=""
+FINANCE=""
 problems=()
 
 [ -n "$CONFIG" ] && [ -s "$CONFIG" ] || problems+=("config.yaml mancante")
-if [ -n "$DUMP" ] && [ -s "$DUMP" ]; then
-  INTEG="$(sqlite3 "$DUMP" 'PRAGMA integrity_check;' 2>&1 | head -1)"
-  [ "$INTEG" = "ok" ] || problems+=("integrity_check: $INTEG")
-  TABLES="$(sqlite3 "$DUMP" "SELECT count(*) FROM sqlite_master WHERE type='table';" 2>/dev/null)"
+for dump in "${DUMPS[@]}"; do
+  name="$(basename "$dump")"
+  case "$name" in
+    state.db*.dump) STATE="$dump" ;;
+    finance_finance.db.dump) FINANCE="$dump" ;;
+  esac
+  # sqlite reads an empty file as a valid empty database, so check the size first.
+  [ -s "$dump" ] || { problems+=("$name vuoto"); continue; }
+  INTEG="$(sqlite3 "$dump" 'PRAGMA integrity_check;' 2>&1 | head -1)"
+  [ "$INTEG" = "ok" ] || problems+=("integrity_check di $name: $INTEG")
+done
+if [ "${#DUMPS[@]}" -eq 0 ]; then
+  problems+=("nessun dump del database")
+elif [ -z "$STATE" ]; then
+  problems+=("dump di state.db mancante")
+else
+  TABLES="$(sqlite3 "$STATE" "SELECT count(*) FROM sqlite_master WHERE type='table';" 2>/dev/null)"
   case "${TABLES:-}" in
     ''|*[!0-9]*) problems+=("sqlite3 non ha risposto sul dump") ;;
     *) [ "$TABLES" -ge 10 ] || problems+=("solo ${TABLES} tabelle nel dump") ;;
   esac
-else
-  problems+=("nessun dump del database")
+fi
+# The ledger is excluded as a live file, so without its dump it is not in the backup at all.
+if [ -n "$(find "$TMP" -type d -path '*/.hermes/finance')" ] && [ -z "$FINANCE" ]; then
+  problems+=("dump di finance.db mancante")
 fi
 
 if [ "${#problems[@]}" -eq 0 ]; then
-  note "Drill di ripristino ok: ${FILES} file ripristinati, config.yaml presente, database integro (${TABLES} tabelle)."
+  note "Drill di ripristino ok: ${FILES} file ripristinati, config.yaml presente, ${#DUMPS[@]} database integri (state.db: ${TABLES} tabelle)."
 else
   note "Drill di ripristino FALLITO: $(printf '%s; ' "${problems[@]}")"
   exit 1
