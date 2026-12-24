@@ -41,7 +41,10 @@ check() { # rendered file, installed path
     return
   fi
   if [ ! -f "$installed" ]; then
-    bad "$2" missing
+    case "$2" in
+      /etc/ssh/*) bad "$2" "missing: SSH is not hardened yet, run scripts/harden-ssh.sh" ;;
+      *) bad "$2" missing ;;
+    esac
     return
   fi
   cmp -s "$1" "$installed" || why="content"
@@ -89,7 +92,7 @@ hint() { # rendered file, installed file, installed path
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-for installer in bootstrap scripts/{setup-backup,install-{alerts,ops,reminders,finance,google}}; do
+for installer in bootstrap scripts/{harden-ssh,setup-backup,install-{alerts,ops,reminders,finance,google}}; do
   # A partial render would hide files from the comparison, so it can never end in "no drift".
   DESTDIR="$TMP" bash "$HERE/$installer.sh" >/dev/null || bad "$installer.sh" "cannot render"
 done
@@ -121,6 +124,6 @@ done
 if [ "$drift" -eq 0 ]; then
   echo "no drift"
 else
-  echo "drift detected — re-run the matching scripts/install-*.sh (or setup-backup.sh, bootstrap.sh)" >&2
+  echo "drift detected — re-run the matching scripts/install-*.sh (or setup-backup.sh, bootstrap.sh, harden-ssh.sh)" >&2
 fi
 exit "$drift"
