@@ -108,8 +108,8 @@ esac
 
     def test_healthy_box(self):
         out = self.doctor()
-        for line in ("password auth disabled", "root login disabled",
-                     "0 pending reminder(s)", "no unscheduled reminders"):
+        for line in ("password auth disabled", "root login disabled", "no reboot pending",
+                     "fail2ban active", "0 pending reminder(s)", "no unscheduled reminders"):
             self.assertIn(f"  OK    {line}", out)
 
     def test_ssh_reads_the_effective_config(self):
@@ -138,21 +138,65 @@ esac
                 path.chmod(0o600)
                 self.assertIn(f"  OK    {path.name} 600", self.doctor())
 
+    def test_pending_reboot(self):
+        flag = self.box.write("run/reboot-required", "")
+        os.utime(flag, (time.time() - 3 * 86400 - 60,) * 2)
+        out = self.doctor()
+        self.assertRegex(out, rf"  WARN  reboot required .*3 day.*{re.escape(os.uname().release)}")
+
+    def test_fail2ban_inactive(self):
+        self.assertOneFail("fail2ban", F2B_RC="3")
+
+    def test_fail2ban_failing_bans(self):
+        self.f2b_log((-60, F2B_ERROR), (0, F2B_ERROR), (60, F2B_ERROR), (61, "NOTICE [sshd] Ban x"))
+        self.assertOneFail("2 ban(s)")
+
+    def test_fail2ban_failures_before_the_restart_do_not_count(self):
+        self.f2b_log((-60, F2B_ERROR), (60, "NOTICE [sshd] Ban x"))
+        self.assertEqual(self.fails(), [])
+
+    def test_fail2ban_unknown_start_counts_everything(self):
+        self.f2b_log((-60, F2B_ERROR))
+        self.assertOneFail("1 ban(s)", F2B_TS="")
+
+    def test_fail2ban_log_missing_is_not_ok(self):
+        (self.box.root / "var/log/fail2ban.log").unlink()
+        self.assertRegex(self.doctor(), r"  WARN  .*fail2ban")
+
     def test_reminders_scheduled(self):
         self.reminders(("r-1", 60, "pending"), ("r-2", -600, "fired"), jobs=("remind:r-1",))
         out = self.doctor()
         self.assertIn("  OK    1 pending reminder(s)", out)
         self.assertNotIn("  FAIL", out)
 
+    def test_reminder_overdue(self):
+        self.reminders(("r-1", -20, "pending"), ("r-2", -5, "pending"),
+                       jobs=("remind:r-1", "remind:r-2"))
+        self.assertOneFail("1 pending reminder(s) overdue")
+
+    def test_reminder_without_a_job(self):
+        self.reminders(("r-1", 60, "pending"), ("r-2", 60, "pending"), jobs=("remind:r-2", "brief"))
+        self.assertOneFail("1 pending reminder(s) without a cron job")
+        self.assertIn("hermes-remind reconcile", self.fails()[0])
+
     def test_reminder_unscheduled_still_reported(self):
         self.reminders(("r-1", 60, "unscheduled"))
         self.assertOneFail("hermes-remind reconcile")
+
+    def test_reminder_database_unreadable(self):
+        (self.box.hermes / "reminders.db").write_text("not a database, " * 100)
+        self.assertOneFail("reminders")
 
     def test_newest_interpreter_wins(self):
         for version, rc in (("3.14.9", 1), ("3.14.10", 0)):
             self.box.stub("python3", f"#!/bin/bash\nexit {rc}\n",
                           f"home/hermes/.hermes/tools/python-{version}/bin")
         self.assertIn("  OK    edge-tts importable", self.doctor())
+
+    @unittest.skipIf(shutil.which("fail2ban-client"), "the real fail2ban is on the PATH")
+    def test_fail2ban_not_installed(self):
+        (self.box.root / "bin/fail2ban-client").unlink()
+        self.assertIn("  WARN  fail2ban not installed", self.doctor())
 
 
 if __name__ == "__main__":
