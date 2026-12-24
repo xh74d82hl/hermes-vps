@@ -50,9 +50,9 @@ fi
 echo 'vm.swappiness=10' > /etc/sysctl.d/99-swappiness.conf; sysctl -p /etc/sysctl.d/99-swappiness.conf >/dev/null
 
 log "Firewall: deny in, allow SSH"
-ufw --force reset >/dev/null
-ufw default deny incoming; ufw default allow outgoing
+# No reset: a re-run must not drop the firewall or the owner's rules. SSH first, or enabling locks us out.
 ufw allow 22/tcp
+ufw default deny incoming; ufw default allow outgoing
 ufw --force enable
 
 log "fail2ban + unattended-upgrades"
