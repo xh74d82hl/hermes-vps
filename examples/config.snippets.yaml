@@ -12,11 +12,9 @@ model:
   provider: "openai-codex"
   # base_url: "https://opencode.ai/zen/go/v1"   # with provider "opencode-go" as the primary
 
-# Used when the primary errors out / rate-limits, tried in order: strong model first, then the
-# free one, then a cheap one.
+# Used when the primary errors out / rate-limits, tried in order: strong model first, then a
+# cheap one.
 fallback_providers:
-  - provider: "opencode-go"
-    model: "beam-free"
   - provider: "opencode-go"
     model: "deepseek-v4.1-flash"
 

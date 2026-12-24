@@ -98,8 +98,6 @@ model:
 
 fallback_providers:
   - provider: "opencode-go"
-    model: "beam-free"
-  - provider: "opencode-go"
     model: "deepseek-v4.1-flash"
 ```
 
@@ -121,8 +119,8 @@ Notes that cost us time:
 
 - `model.default` (not `model.name`). `hermes config check` validates the file — run it after
   every edit.
-- A free model is fine for chat but noticeably weaker at multi-step tool use; keep a stronger
-  one as primary and the free one as fallback (or vice versa).
+- A cheap model is fine for chat but noticeably weaker at multi-step tool use; keep a stronger
+  one as primary and the cheap one as fallback (or vice versa).
 - An `opencode-go` key is a credential, not an env var: add it with
   `hermes auth add opencode-go --type api-key`, which stores it in `~/.hermes/auth.json`.
   Do not put it back into `.env`; the pool reads it from `auth.json` and `hermes auth list`
@@ -131,6 +129,7 @@ Notes that cost us time:
 
 ```bash
 hermes -z "Reply with exactly: model ok"
+hermes -z "Rispondi solo: funziona" --provider opencode-go -m deepseek-v4.1-flash   # a fallback, by name
 ```
 
 - Model changes are read per turn, but `model.provider`/`base_url` changes want a gateway
