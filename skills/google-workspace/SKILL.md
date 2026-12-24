@@ -212,9 +212,12 @@ $GAPI gmail labels
 ### Calendar
 
 ```bash
-# List events (defaults to next 7 days)
+# One whole day of every calendar the user sees: use this for an agenda
+$GAPI calendar list --calendar all --start 2026-03-01 --end 2026-03-02
+
+# The primary calendar only (default: from now, for 7 days)
 $GAPI calendar list
-$GAPI calendar list --start 2026-03-01T00:00:00Z --end 2026-03-07T23:59:59Z
+$GAPI calendar list --start 2026-03-01T14:00 --end 2026-03-07T20:00
 
 # Create event (ISO 8601 with timezone required)
 $GAPI calendar create --summary "Team Standup" --start 2026-03-01T10:00:00-06:00 --end 2026-03-01T10:30:00-06:00
@@ -224,6 +227,18 @@ $GAPI calendar create --summary "Review" --start 2026-03-01T14:00:00Z --end 2026
 # Delete event
 $GAPI calendar delete EVENT_ID
 ```
+
+How `calendar list` reads its options:
+
+- `--calendar all` merges every calendar shown in the user's list, sorted by start, each event once,
+  with the calendar's name in `calendar`. Exit code 0 means nothing is missing. If a calendar cannot be
+  read, the others are still printed, standard error names it and the exit code is 1.
+- A time without an offset is in the timezone of the user's Google account, and a bare date is 00:00 of
+  that day. A whole day goes from its date to the next one, also when the clocks change: do not work out
+  the offset yourself.
+- With only `--start`, the window still ends 7 days from now, not 7 days after the start: for a later
+  week give both. With only `--end`, it begins now.
+- The `end` of an all-day event is the day after its last one.
 
 ### Drive
 
@@ -334,7 +349,7 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 
 - **Gmail search**: `[{id, threadId, from, to, subject, date, snippet, labels}]`
 - **Gmail get**: `{id, threadId, from, to, subject, date, labels, body}`
-- **Calendar list**: `[{id, summary, start, end, location, description, htmlLink}]`
+- **Calendar list**: `[{id, summary, start, end, location, description, status, htmlLink}]`, plus `calendar` with `--calendar all`
 - **Calendar create**: `{status: "created", id, summary, htmlLink}`
 - **Drive search**: `[{id, name, mimeType, modifiedTime, webViewLink}]`
 - **Drive get**: `{id, name, mimeType, modifiedTime, size, webViewLink, parents, owners}`
@@ -356,7 +371,7 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 1. **Never send email, create/delete calendar events, delete Drive files, share files, or modify Docs/Sheets without user approval.** Show what will be done (recipients, file IDs, content, share role) and ask first, unless the owner has given a standing instruction for that exact action. For `drive delete`, prefer the default trash (reversible) over `--permanent`.
 2. **Check auth before first use** — run `setup.py --check`. If it fails, guide the user through setup.
 3. **Use the Gmail search syntax reference** for complex queries — load it with `skill_view("google-workspace", file_path="references/gmail-search-syntax.md")`.
-4. **Calendar times must include timezone** — always use ISO 8601 with offset (e.g., `2026-03-01T10:00:00-06:00`) or UTC (`Z`).
+4. **Times of a new event must include the timezone** — always give `calendar create` ISO 8601 with offset (e.g., `2026-03-01T10:00:00-06:00`) or UTC (`Z`).
 5. **Respect rate limits** — avoid rapid-fire sequential API calls. Batch reads when possible.
 6. **Prefer `google_api.py` over raw REST** — it already base64url-decodes MIME bodies and strips HTML to text. Raw `curl` against the Gmail API forces manual decoding/parsing and is slower and error-prone.
 7. **Know what is refused before promising it** — see *What this installation may do*. If a call fails with `403 Insufficient Permission`, tell the user plainly instead of retrying or failing mid-action.
