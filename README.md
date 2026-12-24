@@ -108,6 +108,7 @@ TROUBLESHOOTING.md        gotchas, symptoms, fixes
 RESTORE.md                recovering the agent after the box dies
 AGENTS.md                 operating guide for whoever touches the running server
 TODO.md                   open work
+BACKLOG.md                closed work, one line per item under dated headings
 ```
 
 ## Security model

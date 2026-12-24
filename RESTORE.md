@@ -146,8 +146,9 @@ or the backup timer saves an empty agent as the new `latest`.
 ```bash
 # the Google libraries for hermes-python (~/.hermes/installs is not in the snapshot)
 sudo -iu <AGENT_USER> bash -s <<'EOF'
+UV="$(printf '%s\n' ~/.hermes/tools/uv-*/uv | sort -V | tail -n 1)"
 for p in ~/.hermes/installs/*/environments/*/venv/bin/python3; do
-  ~/.hermes/tools/uv-*/uv pip install --python "$p" google-api-python-client google-auth-oauthlib
+  "$UV" pip install --python "$p" google-api-python-client google-auth-oauthlib
 done
 EOF
 
