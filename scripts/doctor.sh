@@ -25,15 +25,20 @@ df -h / | tail -1 | sed 's/^/  /'
 [ -n "$(swapon --show 2>/dev/null)" ] && ok "swap active" || bad "no swap"
 
 head_ "SSH hardening"
-if [ -f /etc/ssh/sshd_config.d/00-hardening.conf ]; then
-  ok "hardening drop-in present"
-  grep -qi '^PasswordAuthentication no' /etc/ssh/sshd_config.d/00-hardening.conf \
-    && ok "password auth disabled" || bad "password auth still enabled"
-  grep -qi '^PermitRootLogin no' /etc/ssh/sshd_config.d/00-hardening.conf \
-    && ok "root login disabled" || warn "root login not disabled"
-else
-  warn "no /etc/ssh/sshd_config.d/00-hardening.conf"
-fi
+# Ask sshd, not the drop-in: the first value it reads wins, so a file can say "no" and lose.
+SSHD_CONF="$(sshd -T 2>/dev/null || true)"
+sshd_off() { # keyword, label
+  local value
+  value="$(awk -v k="$1" '$1 == k { print $2; exit }' <<< "$SSHD_CONF")"
+  case "$value" in
+    no) ok "$2 disabled" ;;
+    '') bad "$2: cannot read the effective setting (sshd -T)" ;;
+    *) bad "$2 not disabled (effective value: $value)" ;;
+  esac
+}
+sshd_off passwordauthentication "password auth"
+sshd_off permitrootlogin "root login"
+sshd_off kbdinteractiveauthentication "keyboard-interactive auth"
 
 head_ "Firewall"
 if command -v ufw >/dev/null 2>&1; then
@@ -67,8 +72,11 @@ fi
 as_agent 'hermes config check 2>&1 | grep -E "Config version" ' | sed 's/^/  /'
 
 head_ "Secrets permissions"
-for f in "$AGENT_HOME/.hermes/.env" "$AGENT_HOME/.hermes/google_token.json" \
-         "$AGENT_HOME/.hermes/google_client_secret.json" /etc/hermes-backup.env; do
+mapfile -d '' -t BANK_FILES < <(find "$AGENT_HOME/.hermes/enablebanking" -type f -print0 2>/dev/null)
+for f in "$AGENT_HOME/.hermes/.env" "$AGENT_HOME/.hermes/auth.json" \
+         "$AGENT_HOME/.hermes/google_token.json" "$AGENT_HOME/.hermes/google_client_secret.json" \
+         "$AGENT_HOME/.hermes/finance/finance.db" "${BANK_FILES[@]}" \
+         /etc/hermes-backup.env /etc/hermes-alert.env; do
   [ -e "$f" ] || continue
   mode="$(stat -c '%a' "$f")"
   case "$mode" in
@@ -79,7 +87,8 @@ done
 
 head_ "Voice"
 command -v ffmpeg >/dev/null 2>&1 && ok "ffmpeg $(ffmpeg -version | head -1 | awk '{print $3}')" || warn "ffmpeg missing (voice bubbles need it)"
-PY=""; for p in "$AGENT_HOME"/.hermes/tools/python-*/bin/python3; do [ -x "$p" ] && PY="$p"; done
+# Version order: the glob puts 3.14.10 before 3.14.9.
+PY="$(for p in "$AGENT_HOME"/.hermes/tools/python-*/bin/python3; do [ -x "$p" ] && echo "$p"; done | sort -V | tail -n 1)"
 if [ -n "$PY" ] && sudo -u "$AGENT_USER" "$PY" -c 'import edge_tts' >/dev/null 2>&1; then
   ok "edge-tts importable in the gateway interpreter"
 else

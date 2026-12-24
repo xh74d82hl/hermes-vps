@@ -1,0 +1,159 @@
+"""doctor.sh: it must see what is really in force, and count without reading out content."""
+
+import datetime
+import json
+import os
+import re
+import shutil
+import sqlite3
+import time
+import unittest
+
+from monitoring.sandbox import REPO, Sandbox
+
+SSHD = """permitrootlogin {root}
+passwordauthentication {password}
+kbdinteractiveauthentication {kbd}
+"""
+F2B_ERROR = "fail2ban.actions        [7]: ERROR   Failed to execute ban jail 'sshd' action 'nftables'"
+SECRET_TEXT = "chiamare il dentista"
+
+
+class DoctorTest(unittest.TestCase):
+    def setUp(self):
+        self.box = Sandbox()
+        self.addCleanup(self.box.close)
+        box = self.box
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        box.write("opt/hermes-vps/vars.env", "AGENT_USER=hermes\n")
+        box.write("etc/os-release", "PRETTY_NAME=Test\n")
+        box.write("etc/hermes-backup.env", "HEARTBEAT_URL=x\n")
+        box.write("home/hermes/.hermes/.env", "GROQ_API_KEY=x\n")
+        box.stub("id", '#!/bin/bash\ncase "$1" in -nG) echo hermes ;; *) echo 1001 ;; esac\n')
+        box.stub("swapon", "#!/bin/bash\necho /swapfile\n")
+        box.stub("ufw", "#!/bin/bash\necho 'Status: active'\n")
+        box.stub("loginctl", "#!/bin/bash\necho yes\n")
+        box.stub("ffmpeg", "#!/bin/bash\necho 'ffmpeg version 7'\n")
+        box.stub("hermes", "#!/bin/bash\necho '[active]'\n", "home/hermes/.local/bin")
+        box.stub("restic", f"#!/bin/bash\necho '{json.dumps([{'time': now}])}'\n")
+        box.stub("fail2ban-client", "#!/bin/bash\n")
+        self.started = int(time.time()) - 3600
+        systemctl = f"""#!/bin/bash
+case "$*" in
+  *is-failed*) exit 1 ;;
+  *fail2ban*is-active*|*is-active*fail2ban*) exit "${{F2B_RC:-0}}" ;;
+  *is-active*) echo active ;;
+  *fail2ban*) echo "${{F2B_TS-@{self.started}}}" ;;
+  *list-timers*) echo hermes-backup.timer ;;
+esac
+"""
+        box.stub("systemctl", systemctl)
+        box.stub("systemctl", systemctl, "home/hermes/.local/bin")  # as_agent sets its own PATH
+        self.sshd()
+        self.f2b_log()
+        self.reminders()
+        self.script = box.script("doctor.sh")
+
+    # --- fixtures
+
+    def sshd(self, root="no", password="no", kbd="no") -> None:
+        out = SSHD.format(root=root, password=password, kbd=kbd)
+        self.box.stub("sshd", f'#!/bin/bash\n[ "$1" = -T ] && printf "%s" "{out}"\n')
+
+    def f2b_log(self, *lines: tuple[int, str]) -> None:
+        def stamp(offset: int) -> str:
+            return time.strftime("%Y-%m-%d %H:%M:%S,171", time.localtime(self.started + offset))
+        self.box.write("var/log/fail2ban.log", "".join(f"{stamp(o)} {text}\n" for o, text in lines))
+
+    def reminders(self, *rows: tuple[str, int, str], jobs: tuple[str, ...] = ()) -> None:
+        """rows: id, minutes from now, status. Uses the real CLI, whose output doctor parses."""
+        path = self.box.hermes / "reminders.db"
+        path.unlink(missing_ok=True)
+        now = datetime.datetime.now().astimezone()
+        source = (REPO / "scripts/hermes-remind.py").read_text(encoding="utf-8")
+        schema = re.search(r'SCHEMA = """(.*?)"""', source, re.S).group(1)
+        with sqlite3.connect(path) as con:
+            con.executescript(schema)
+            for rid, minutes, status in rows:
+                at = (now + datetime.timedelta(minutes=minutes)).isoformat()
+                con.execute("INSERT INTO reminders (id, text, at, status, created_at)"
+                            " VALUES (?,?,?,?,?)", (rid, SECRET_TEXT, at, status, now.isoformat()))
+        con.close()
+        self.box.write("home/hermes/.hermes/cron/jobs.json",
+                       json.dumps({"jobs": [{"id": "x", "name": name} for name in jobs]}))
+        self.box.stub("hermes-remind", "#!/bin/bash\n"
+                      f'exec python3 "{REPO}/scripts/hermes-remind.py" "$@"\n', "home/hermes/.local/bin")
+        self.box.stub("hermes-remind", "#!/bin/bash\n", "usr/local/bin")
+
+    # --- assertions
+
+    def doctor(self, **env) -> str:
+        run = self.box.run(self.script, **env)
+        fails = len(re.findall(r"^  FAIL  ", run.stdout, re.M))
+        verdict = f"{fails} check(s) FAILED." if fails else "All clear (0 failures)."
+        self.assertEqual(run.stdout.splitlines()[-1], verdict)
+        self.assertEqual(run.returncode, 1 if fails else 0)
+        self.assertNotIn(SECRET_TEXT, run.stdout + run.stderr)
+        return run.stdout
+
+    def fails(self, **env) -> list[str]:
+        return re.findall(r"^  FAIL  (.*)$", self.doctor(**env), re.M)
+
+    def assertOneFail(self, text, **env):
+        fails = self.fails(**env)
+        self.assertEqual(len(fails), 1, fails)
+        self.assertIn(text, fails[0])
+
+    # --- tests
+
+    def test_healthy_box(self):
+        out = self.doctor()
+        for line in ("password auth disabled", "root login disabled",
+                     "0 pending reminder(s)", "no unscheduled reminders"):
+            self.assertIn(f"  OK    {line}", out)
+
+    def test_ssh_reads_the_effective_config(self):
+        # The drop-in says no, but an earlier file won: only sshd -T shows it.
+        self.box.write("etc/ssh/sshd_config.d/00-hardening.conf",
+                       "PasswordAuthentication no\nPermitRootLogin no\n")
+        self.sshd(password="yes")
+        self.assertOneFail("password auth")
+        self.sshd(root="without-password")
+        self.assertOneFail("root login")
+        self.sshd(kbd="yes")
+        self.assertOneFail("keyboard-interactive")
+
+    def test_ssh_config_unreadable(self):
+        self.box.stub("sshd", "#!/bin/bash\nexit 1\n")
+        self.assertEqual(len(self.fails()), 3)
+
+    def test_secret_files_with_open_modes(self):
+        for rel in ("home/hermes/.hermes/auth.json", "etc/hermes-alert.env",
+                    "home/hermes/.hermes/enablebanking/private.key",
+                    "home/hermes/.hermes/enablebanking/.hidden",
+                    "home/hermes/.hermes/finance/finance.db"):
+            with self.subTest(rel=rel):
+                path = self.box.write(rel, "x", 0o644)
+                self.assertOneFail(f"{path.name} is 644")
+                path.chmod(0o600)
+                self.assertIn(f"  OK    {path.name} 600", self.doctor())
+
+    def test_reminders_scheduled(self):
+        self.reminders(("r-1", 60, "pending"), ("r-2", -600, "fired"), jobs=("remind:r-1",))
+        out = self.doctor()
+        self.assertIn("  OK    1 pending reminder(s)", out)
+        self.assertNotIn("  FAIL", out)
+
+    def test_reminder_unscheduled_still_reported(self):
+        self.reminders(("r-1", 60, "unscheduled"))
+        self.assertOneFail("hermes-remind reconcile")
+
+    def test_newest_interpreter_wins(self):
+        for version, rc in (("3.14.9", 1), ("3.14.10", 0)):
+            self.box.stub("python3", f"#!/bin/bash\nexit {rc}\n",
+                          f"home/hermes/.hermes/tools/python-{version}/bin")
+        self.assertIn("  OK    edge-tts importable", self.doctor())
+
+
+if __name__ == "__main__":
+    unittest.main()
