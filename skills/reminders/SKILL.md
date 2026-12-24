@@ -1,7 +1,7 @@
 ---
 name: reminders
 description: "Promemoria che suonano davvero: chiedi cosa/quando, mettili su Google Calendar o Tasks e su Telegram. Usa per 'ricordami', 'remind me', 'promemoria', 'sveglia', 'tra 20 minuti', 'non dimenticare'."
-version: 1.0.2
+version: 1.1.0
 author: Hermes VPS setup
 license: MIT
 platforms: [linux, macos]
@@ -40,7 +40,10 @@ hermes-remind rm r-7f3a
 
 `--at` takes an ISO timestamp **with the offset** (Europe/Rome, e.g. `+01:00` in
 winter, `+02:00` in summer) or a relative form (`in 20m`, `in 2h`, `in 1d`).
-Never pass natural language (`domani 9`) — resolve it first.
+Never pass natural language (`domani 9`) — resolve it first. A bare date
+(`2027-01-10`) is refused with `manca l'ora: ...`: ask for the hour. The one exception is
+`--mirror task`, where a bare date rings on Telegram at 09:00 of that day (never at
+midnight), and the line it prints says so. For today, always pass an hour.
 
 ## What to ask, and when to shut up
 
@@ -70,7 +73,7 @@ Hard rules:
 | Situation | Flag |
 |---|---|
 | has a time of day | `--mirror calendar` (default): event + popup at that minute, free/busy transparent |
-| date only, or they said "mettilo in lista" | `--mirror task`: Google Task with that due date |
+| date only, or they said "mettilo in lista" | `--mirror task`: Google Task with that due date; with a bare date Telegram rings at 09:00 |
 | they said "non metterlo sul calendario" / it is trivial | `--mirror none`: Telegram only |
 
 The clock is always Telegram, because **the Google Tasks API cannot store a time**
@@ -93,7 +96,8 @@ text, not read the machinery. The `r-xxxx` id stays in `hermes-remind list`.
 If it also prints `Attenzione: ...` (Calendar or Tasks refused, usually an
 expired Google login), send that line too: it already says the reminder still
 fires on Telegram and only the calendar/task copy is missing. If it prints
-`Errore: ...`, say the opposite, clearly: it is **not** scheduled.
+`Errore: ...`, say the opposite, clearly: it is **not** scheduled (exit code 1).
+Do not run `new` again, that makes a second reminder: `hermes-remind reconcile` retries it.
 
 ## Afterwards
 
@@ -102,10 +106,18 @@ Each of these prints one human line — `fatto: <testo>`, `posticipato a <quando
 
 - "fatto", "fatto grazie", "l'ho chiamato" → `hermes-remind done <ref>` (this also
   completes the Google Task). A distinctive word from the text is enough as
-  `<ref>`; use the `r-xxxx` id only if two reminders could match.
+  `<ref>`: it finds the reminder that still has to ring, and for `done` / `snooze` the one
+  that rang in the last 24 hours. If it prints `più promemoria corrispondono: ...`, ask
+  which one, then use its `r-xxxx` id from `hermes-remind list`. Never pass an empty `<ref>`.
 - "tra 10 minuti", "snooze", "ricordamelo dopo" → `hermes-remind snooze <ref> 10m`.
+  If it prints `Errore: ...` the new time is saved but nothing will ring: run
+  `hermes-remind reconcile` once, and if that reports `non riusciti` tell the user.
 - "annulla", "lascia perdere" → `hermes-remind rm <ref>`.
 - "che promemoria ho?", "cosa devo fare oggi?" → `hermes-remind list`.
+
+The Google copy follows: `snooze` moves the event or the task, `rm` deletes it, `done`
+completes the task and deletes an event that is still in the future. If Google refuses,
+the reminder is still right and the line says which copy was not updated: send it as it is.
 
 Do not complete Google Tasks by hand for these: `done` keeps the ledger honest.
 For reminders created outside this skill, `google-workspace` is still the tool.

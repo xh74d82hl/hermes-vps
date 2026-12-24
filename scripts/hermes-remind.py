@@ -27,7 +27,9 @@ Commands
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -36,7 +38,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 HERMES_HOME = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")).expanduser()
@@ -51,6 +53,8 @@ DEFAULT_DELIVER = os.environ.get("HERMES_REMIND_DELIVER", "telegram")
 EVENT_MINUTES = 15
 LATE_MINUTES = 15
 STALE_HOURS = 24
+RECENT_HOURS = 24  # how long after ringing a word still means that reminder
+DATE_ONLY_HOUR = 9  # a Task with no hour rings in the morning, not at midnight
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS reminders (
@@ -96,7 +100,7 @@ def human_when(at: datetime) -> str:
 _MIRROR_IT = {"calendar": "Google Calendar", "task": "Google Tasks"}
 
 
-def human_warning(warning: str) -> str:
+def human_warning(warning: str, verb: str = "creata", rings: bool = True) -> str:
     """One clean line for a refused mirror. The raw exception stays in --json."""
     kind, _, detail = warning.partition(": ")
     mirror = _MIRROR_IT.get(kind.strip(), kind.strip() or "copia")
@@ -104,8 +108,8 @@ def human_warning(warning: str) -> str:
     why = " (login Google scaduto)" if any(
         s in low for s in ("invalid_grant", "expired", "401", "token", "credential", "unauthorized")
     ) else ""
-    return (f"Attenzione: copia {mirror} non creata{why}. "
-            f"Il promemoria suona comunque su Telegram.")
+    line = f"Attenzione: copia {mirror} non {verb}{why}."
+    return f"{line} Il promemoria suona comunque su Telegram." if rings else line
 
 
 def parse_instant(value: str) -> datetime:
@@ -122,6 +126,20 @@ def parse_instant(value: str) -> datetime:
     return dt
 
 
+def parse_new_at(value: str, mirror: str) -> datetime:
+    """`--at` as typed: a bare date must not silently ring at midnight."""
+    try:
+        day = date.fromisoformat(value.strip())
+    except ValueError:
+        try:
+            return parse_instant(value)
+        except ValueError:
+            raise SystemExit(f"orario non valido: {value!r} (usa 2027-01-10T09:00 o 'in 20m')") from None
+    if mirror != "task":
+        raise SystemExit(f"manca l'ora: a che ora, il {day:%d/%m/%Y}?")
+    return datetime.combine(day, time(DATE_ONLY_HOUR)).astimezone()
+
+
 def parse_duration(value: str) -> timedelta:
     m = re.fullmatch(r"\s*(\d+)\s*([mhd])\s*", value, re.I)
     if not m:
@@ -135,7 +153,7 @@ def parse_duration(value: str) -> timedelta:
 
 def db() -> sqlite3.Connection:
     HERMES_HOME.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30)  # a reminder that is firing must wait, not fail
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
     return conn
@@ -145,24 +163,32 @@ def new_id() -> str:
     return "r-" + secrets.token_hex(2)
 
 
-def resolve(conn: sqlite3.Connection, ref: str, *, pending_only: bool = False):
+def resolve(conn: sqlite3.Connection, ref: str, *, recent: bool = False):
+    """The row a reference means. Open reminders come first: a word shared with an old one
+    must reach the one that still has to ring. `recent` also accepts what just rang."""
     ref = ref.strip()
+    if not ref:
+        raise SystemExit("quale promemoria? serve una parola del testo")
     rows = [dict(r) for r in conn.execute("SELECT * FROM reminders").fetchall()]
-    if pending_only:
-        rows = [r for r in rows if r["status"] == "pending"]
-    exact = [r for r in rows if r["id"] == ref]
-    if exact:
-        return exact[0]
-    pref = [r for r in rows if r["id"].startswith(ref)]
-    if len(pref) == 1:
-        return pref[0]
-    text = [r for r in rows if ref.lower() in r["text"].lower()]
-    if len(text) == 1:
-        return text[0]
-    if not (pref or text):
+    for r in rows:
+        if r["id"] == ref:
+            return r
+    by_id = ref.startswith("r-") and len(ref) > 2
+    hits = [r for r in rows if ref.lower() in r["text"].lower() or (by_id and r["id"].startswith(ref))]
+    since = now() - timedelta(hours=RECENT_HOURS)
+    found = [r for r in hits if r["status"] == "pending"]
+    if not found:  # a failed snooze is still open: retrying it by word must work
+        found = [r for r in hits if r["status"] == "unscheduled" and parse_instant(r["at"]) > since]
+    if not found and recent:
+        rang = [r for r in hits if r["status"] in ("fired", "missed")
+                and r["fired_at"] and parse_instant(r["fired_at"]) > since]
+        found = sorted(rang, key=lambda r: parse_instant(r["fired_at"]), reverse=True)[:1]
+    if not found:
         raise SystemExit(f"nessun promemoria che corrisponde a {ref!r}")
-    names = ", ".join(f"{r['id']} ({r['text'][:40]}, {r['at'][:16]})" for r in (pref or text)[:6])
-    raise SystemExit(f"{ref!r} è ambiguo: {names}")
+    if len(found) > 1:  # this line can reach the chat: time and text, never ids
+        names = "; ".join(f"{human_when(parse_instant(r['at']))} — {r['text'][:40]}" for r in found[:6])
+        raise SystemExit(f"più promemoria corrispondono: {names}")
+    return found[0]
 
 
 # --------------------------------------------------------------------------- google
@@ -178,14 +204,34 @@ def google():
     return mod
 
 
+def google_call(fn, *args):
+    """Best effort for real: google_api.py may print and sys.exit() on a dead login."""
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            return fn(*args)
+    except SystemExit as exc:
+        raise RuntimeError(said.getvalue().strip()[:300] or f"google_api.py: exit {exc.code}") from None
+
+
+def event_times(at: datetime) -> dict:
+    return {
+        "start": {"dateTime": at.isoformat()},
+        "end": {"dateTime": (at + timedelta(minutes=EVENT_MINUTES)).isoformat()},
+    }
+
+
+def task_due(ga, at: datetime) -> str:
+    return ga._rfc3339_due(at.astimezone().strftime("%Y-%m-%d"))
+
+
 def mirror_calendar(rid: str, text: str, at: datetime) -> str:
     ga = google()
     svc = ga.build_service("calendar", "v3")
     body = {
         "summary": text,
         "description": f"Promemoria Hermes · {rid}\nCreato da hermes-remind; riceverai anche il messaggio su Telegram.",
-        "start": {"dateTime": at.isoformat()},
-        "end": {"dateTime": (at + timedelta(minutes=EVENT_MINUTES)).isoformat()},
+        **event_times(at),
         "transparency": "transparent",  # does not block the slot, only rings
         "reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": 0}]},
     }
@@ -198,8 +244,8 @@ def mirror_task(rid: str, text: str, at: datetime) -> str:
     svc = ga._tasks_service()
     body = {
         "title": text,
-        "notes": f"Promemoria {at.strftime('%H:%M')} · Hermes {rid} (l'orario vive su Telegram: l'API Tasks salva solo la data)",
-        "due": ga._rfc3339_due(at.strftime("%Y-%m-%d")),
+        "notes": f"Promemoria {at.astimezone():%H:%M} · Hermes {rid} (l'orario vive su Telegram: l'API Tasks salva solo la data)",
+        "due": task_due(ga, at),
     }
     created = svc.tasks().insert(tasklist="@default", body=body).execute()
     return created.get("id", "")
@@ -212,11 +258,47 @@ def complete_task(task_id: str) -> None:
     ).execute()
 
 
+def move_event(event_id: str, at: datetime) -> None:
+    ga = google()
+    ga.build_service("calendar", "v3").events().patch(
+        calendarId="primary", eventId=event_id, body=event_times(at)
+    ).execute()
+
+
+def move_task(task_id: str, at: datetime) -> None:
+    ga = google()
+    ga._tasks_service().tasks().patch(
+        tasklist="@default", task=task_id, body={"due": task_due(ga, at)}
+    ).execute()
+
+
 def delete_event(event_id: str) -> None:
     ga = google()
     ga.build_service("calendar", "v3").events().delete(
         calendarId="primary", eventId=event_id
     ).execute()
+
+
+def delete_task(task_id: str) -> None:
+    ga = google()
+    ga._tasks_service().tasks().delete(tasklist="@default", task=task_id).execute()
+
+
+def drop_copy(conn: sqlite3.Connection, row: dict, column: str) -> bool:
+    """Delete the event or the task of a row and forget its id. True when it is gone."""
+    try:
+        google_call(delete_event if column == "event_id" else delete_task, row[column])
+    except Exception as exc:
+        # 404/410: the user already deleted it by hand, which is what we wanted
+        if getattr(getattr(exc, "resp", None), "status", None) not in (404, 410):
+            return False
+    conn.execute(f"UPDATE reminders SET {column}=NULL WHERE id=?", (row["id"],))
+    conn.commit()
+    return True
+
+
+def not_updated(copies: list) -> str:
+    return f" ({' e '.join(copies)} non aggiornato)" if copies else ""
 
 
 # --------------------------------------------------------------------------- cron
@@ -229,7 +311,7 @@ def hermes_bin() -> str:
     guess = Path.home() / ".local" / "bin" / "hermes"
     if guess.exists():
         return str(guess)
-    raise SystemExit("comando `hermes` non trovato nel PATH")
+    raise RuntimeError("comando `hermes` non trovato nel PATH")
 
 
 def cron_env() -> dict:
@@ -256,14 +338,14 @@ def write_wrapper(rid: str) -> str:
     return f"reminders/{path.name}"
 
 
-def job_id_by_name(name: str) -> str:
+def job_id_by_name(name: str, *, live: bool = False) -> str:
     try:
         data = json.loads(JOBS_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return ""
     jobs = data.get("jobs", []) if isinstance(data, dict) else data
     for job in jobs:
-        if isinstance(job, dict) and job.get("name") == name:
+        if isinstance(job, dict) and job.get("name") == name and (job.get("next_run_at") or not live):
             return str(job.get("id") or "")
     return ""
 
@@ -286,10 +368,40 @@ def create_job(rid: str, text: str, at: datetime, deliver: str) -> str:
 
 
 def remove_job(rid: str) -> None:
-    subprocess.run(
-        [hermes_bin(), "cron", "remove", f"remind:{rid}"],
-        capture_output=True, text=True, env=cron_env(),
-    )
+    try:
+        subprocess.run(
+            [hermes_bin(), "cron", "remove", f"remind:{rid}"],
+            capture_output=True, text=True, env=cron_env(),
+        )
+    except (RuntimeError, OSError):
+        pass  # `fire` stays silent for a closed row, so a leftover job is only clutter
+
+
+def schedule(conn: sqlite3.Connection, row, at: datetime, deliver: str) -> bool:
+    """Give an existing row a fresh cron job. True when it is really scheduled.
+
+    The row says 'unscheduled' until the new job exists: a failure, or a kill halfway, is then
+    something doctor shows and `reconcile` repairs, never a pending row that will not ring.
+    """
+    rid = row["id"]
+    conn.execute("UPDATE reminders SET at=?, status='unscheduled', job_id=NULL, fired_at=NULL, note=NULL"
+                 " WHERE id=?", (at.isoformat(), rid))
+    conn.commit()  # cron takes seconds: never hold the write lock across it
+    try:
+        # Old job out first: both would have the same name, and the old one would ring first.
+        remove_job(rid)
+        if job_id_by_name(f"remind:{rid}", live=True):
+            raise RuntimeError("cron remove: il vecchio job è ancora attivo")
+        job = create_job(rid, row["text"], at, deliver)
+    except Exception as exc:
+        conn.execute("UPDATE reminders SET note=? WHERE id=?", (str(exc)[:300], rid))
+        conn.commit()
+        return False
+    # The status check keeps a 'fired' or 'done' that arrived while cron was busy.
+    conn.execute("UPDATE reminders SET job_id=?, status='pending' WHERE id=? AND status='unscheduled'",
+                 (job, rid))
+    conn.commit()
+    return True
 
 
 def prune(conn: sqlite3.Connection) -> int:
@@ -361,7 +473,7 @@ def synth_voice(rid: str, text: str) -> str:
 
 
 def cmd_new(args) -> None:
-    at = parse_instant(args.at)
+    at = parse_new_at(args.at, args.mirror)
     if at <= now():
         raise SystemExit(f"l'istante è già passato: {at.isoformat()}")
     rid = args.id or new_id()
@@ -377,18 +489,19 @@ def cmd_new(args) -> None:
 
     if args.mirror == "calendar":
         try:
-            event_id = mirror_calendar(rid, args.text, at)
+            event_id = google_call(mirror_calendar, rid, args.text, at)
             conn.execute("UPDATE reminders SET event_id=? WHERE id=?", (event_id, rid))
             out["calendar_event"] = event_id
         except Exception as exc:  # the reminder still fires; the mirror is a bonus
             out["warnings"].append(f"calendar: {exc}")
     elif args.mirror == "task":
         try:
-            task_id = mirror_task(rid, args.text, at)
+            task_id = google_call(mirror_task, rid, args.text, at)
             conn.execute("UPDATE reminders SET task_id=? WHERE id=?", (task_id, rid))
             out["task"] = task_id
         except Exception as exc:
             out["warnings"].append(f"task: {exc}")
+    conn.commit()  # cron takes seconds: holding the write lock made other reminders fail to fire
 
     try:
         job = create_job(rid, args.text, at, args.deliver)
@@ -402,21 +515,25 @@ def cmd_new(args) -> None:
     prune(conn)
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=2))
-        return
-    print(f"{human_when(at)} — {args.text}")
-    for warning in out["warnings"]:
-        print(human_warning(warning))
+    else:
+        print(f"{human_when(at)} — {args.text}")
+        for warning in out["warnings"]:
+            print(human_warning(warning))
+        if "error" in out:
+            print("Errore: il promemoria non è programmato (rilancia con --json per il dettaglio)")
     if "error" in out:
-        print("Errore: il promemoria non è programmato (rilancia con --json per il dettaglio)")
+        sys.exit(1)
 
 
 def cmd_fire(args) -> None:
     conn = db()
     row = conn.execute("SELECT * FROM reminders WHERE id=?", (args.id,)).fetchone()
-    if row is None or row["status"] != "pending":
+    if row is None or row["status"] not in ("pending", "unscheduled"):
         return  # silent: nothing to deliver
-    at = parse_instant(row["at"])
+    at = parse_instant(row["at"]).astimezone()  # the stored offset is wrong after a DST change
     delta = now() - at
+    if row["status"] == "unscheduled" and delta < timedelta(0):
+        return  # the old job of a failed snooze: too early for the new time
     label = at.strftime("%H:%M")
     if delta > timedelta(hours=STALE_HOURS):
         conn.execute("UPDATE reminders SET status='missed', fired_at=? WHERE id=?",
@@ -435,7 +552,8 @@ def cmd_fire(args) -> None:
         try:
             print(f"MEDIA:{synth_voice(row['id'], row['text'])}")
         except Exception as exc:  # keep the text; a missing voice must not eat the reminder
-            print(f"(audio non disponibile: {exc})")
+            print("(audio non disponibile)")
+            print(f"voice: {exc}", file=sys.stderr)  # stdout is the chat
 
 
 def cmd_list(args) -> None:
@@ -448,77 +566,89 @@ def cmd_list(args) -> None:
     for r in rows:
         mark = {"pending": "·", "fired": "✓", "done": "✓✓", "missed": "!", "snoozed": "»",
                 "cancelled": "x", "unscheduled": "?"}.get(r["status"], "?")
-        print(f"{mark} {r['id']}  {r['at'][:16]}  {r['text'][:60]}  [{r['status']}, {r['mirror']}]")
+        at = parse_instant(r["at"]).astimezone().isoformat()[:16]
+        print(f"{mark} {r['id']}  {at}  {r['text'][:60]}  [{r['status']}, {r['mirror']}]")
+
+
+def close(conn: sqlite3.Connection, row: dict, status: str) -> None:
+    """Status first: from here on a job we fail to remove rings for nobody."""
+    conn.execute("UPDATE reminders SET status=? WHERE id=?", (status, row["id"]))
+    conn.commit()
+    if row["status"] in ("pending", "unscheduled"):
+        remove_job(row["id"])
+    drop_wrapper(row["id"])
 
 
 def cmd_done(args) -> None:
     conn = db()
-    row = resolve(conn, args.ref)
-    notes = []
+    row = resolve(conn, args.ref, recent=True)
+    close(conn, row, "done")
+    missed = []
     if row["task_id"]:
         try:
-            complete_task(row["task_id"])
-            notes.append("task completato")
-        except Exception as exc:
-            notes.append(f"task: {exc}")
-    if row["status"] == "pending":
-        remove_job(row["id"])
-        notes.append("job rimosso")
-    drop_wrapper(row["id"])
-    conn.execute("UPDATE reminders SET status='done' WHERE id=?", (row["id"],))
-    conn.commit()
-    task_note = " (Google Tasks non aggiornato)" if any(n.startswith("task:") for n in notes) else ""
-    print(f"fatto: {row['text']}{task_note}")
+            google_call(complete_task, row["task_id"])
+        except Exception:
+            missed.append("Google Tasks")
+    # A past event is history, a future one would still ring the phone.
+    if row["event_id"] and parse_instant(row["at"]) > now() and not drop_copy(conn, row, "event_id"):
+        missed.append("Google Calendar")
+    print(f"fatto: {row['text']}{not_updated(missed)}")
 
 
 def cmd_snooze(args) -> None:
     conn = db()
-    row = resolve(conn, args.ref, pending_only=False)
+    row = resolve(conn, args.ref, recent=True)
     at = now() + parse_duration(args.duration)
-    remove_job(row["id"])
-    job = create_job(row["id"], row["text"], at, args.deliver or DEFAULT_DELIVER)
-    conn.execute("UPDATE reminders SET at=?, job_id=?, status='pending', fired_at=NULL WHERE id=?",
-                 (at.isoformat(), job, row["id"]))
-    conn.commit()
-    print(f"posticipato a {human_when(at)}: {row['text']}")
+    scheduled = schedule(conn, row, at, args.deliver or DEFAULT_DELIVER)
+    if scheduled:
+        print(f"posticipato a {human_when(at)}: {row['text']}")
+    else:
+        print("Errore: il promemoria non è programmato (riprova con: hermes-remind reconcile)")
+    # Even when cron failed: the row holds the new time, and reconcile does not touch Google.
+    for kind, column, move in (("calendar", "event_id", move_event), ("task", "task_id", move_task)):
+        if row[column]:
+            try:
+                google_call(move, row[column], at)
+            except Exception as exc:
+                print(human_warning(f"{kind}: {exc}", "spostata", rings=scheduled))
+    if not scheduled:
+        sys.exit(1)
 
 
 def cmd_rm(args) -> None:
     conn = db()
     row = resolve(conn, args.ref)
-    remove_job(row["id"])
-    if row["event_id"] and not args.keep_calendar:
-        try:
-            delete_event(row["event_id"])
-        except Exception:
-            pass
-    drop_wrapper(row["id"])
-    conn.execute("UPDATE reminders SET status='cancelled' WHERE id=?", (row["id"],))
-    conn.commit()
-    print(f"annullato: {row['text']}")
+    close(conn, row, "cancelled")
+    missed = []
+    if row["event_id"] and not args.keep_calendar and not drop_copy(conn, row, "event_id"):
+        missed.append("Google Calendar")
+    if row["task_id"] and not drop_copy(conn, row, "task_id"):
+        missed.append("Google Tasks")
+    print(f"annullato: {row['text']}{not_updated(missed)}")
 
 
 def cmd_reconcile(args) -> None:
     conn = db()
-    fixed = 0
-    for row in conn.execute("SELECT * FROM reminders WHERE status='pending'").fetchall():
-        job = job_id_by_name(f"remind:{row['id']}")
-        if job:
+    fixed = failed = past = 0
+    for row in conn.execute("SELECT * FROM reminders WHERE status IN ('pending','unscheduled')").fetchall():
+        # An unscheduled row may still own the job of its old time: that one does not count.
+        if row["status"] == "pending" and job_id_by_name(f"remind:{row['id']}"):
             continue
         at = parse_instant(row["at"])
         if at <= now():
             conn.execute("UPDATE reminders SET status='missed', note='job assente, istante passato' WHERE id=?",
                          (row["id"],))
+            conn.commit()
+            past += 1
+        elif schedule(conn, row, at, DEFAULT_DELIVER):
+            fixed += 1
         else:
-            try:
-                new_job = create_job(row["id"], row["text"], at, DEFAULT_DELIVER)
-                conn.execute("UPDATE reminders SET job_id=? WHERE id=?", (new_job, row["id"]))
-            except Exception as exc:
-                conn.execute("UPDATE reminders SET note=? WHERE id=?", (str(exc)[:300], row["id"]))
-        fixed += 1
-    conn.commit()
+            failed += 1
     pruned = prune(conn)
-    print(f"reconcile: {fixed} promemoria sistemati, {pruned} job esauriti rimossi")
+    print(f"reconcile: {fixed} promemoria sistemati, {failed} non riusciti, {past} già passati, "
+          f"{pruned} job esauriti rimossi")
+    if failed:
+        sys.exit(1)
 
 
 # --------------------------------------------------------------------------- cli

@@ -1,7 +1,7 @@
 ---
 name: voice-brief
 description: "Riscrive il brief del mattino per l'ascolto e lo manda come nota vocale. Usa quando il brief scritto è già stato consegnato e serve la versione da sentire."
-version: 1.0.0
+version: 1.1.0
 author: Hermes VPS setup
 license: MIT
 platforms: [linux]
@@ -23,8 +23,13 @@ Un solo comando, non improvvisare percorsi:
 ~/.hermes/scripts/brief-latest.sh
 ```
 
-Stampa il testo dell'ultimo brief. Se l'output è vuoto, o contiene un errore di
-esecuzione, rispondi `[SILENT]` e fermati.
+Stampa il testo del brief di oggi. Guarda sempre il **codice di uscita**:
+
+- **diverso da 0**: il brief vocale è fallito. Rispondi con una sola riga in italiano che lo
+  dice e spiega il motivo scritto su stderr in parole semplici, per esempio "Brief vocale non
+  riuscito: il brief di oggi non è ancora arrivato." Niente `[SILENT]`, niente percorsi di
+  file, e fermati.
+- **0 e output vuoto**: il brief di oggi è davvero vuoto. Rispondi `[SILENT]` e fermati.
 
 ## Come riscriverla
 
@@ -56,6 +61,10 @@ dopo aver prodotto l'audio, cancella il file: riusare quello di ieri è impossib
 sperare di ricordarselo.
 
 Stampa `MEDIA:/tmp/....ogg`. **La tua risposta finale deve essere solo quella riga**, senza
-commenti prima o dopo. Se lo script non stampa niente, rispondi `[SILENT]`.
+commenti prima o dopo.
+
+Se esce con un codice diverso da 0 vale la regola di sopra: una riga in italiano, "Brief vocale
+non riuscito: ..." con il motivo, mai `[SILENT]`. Se esce con 0 senza stampare niente, il file
+era vuoto: riscrivilo e riprova una volta, poi trattalo come un fallimento.
 
 Le note già in cache: il testo scritto resta in chat, il vocale è per quando non puoi leggere.
