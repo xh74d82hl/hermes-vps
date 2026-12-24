@@ -203,5 +203,27 @@ class Documentation(unittest.TestCase):
                 self.assertIn(name, code, path.name)
 
 
+class Scopes(unittest.TestCase):
+    AUTH = "https://www.googleapis.com/auth/"
+    OURS = ["gmail.readonly", "calendar.readonly", "calendar.events", "tasks", "documents", "drive.file"]
+
+    def test_both_scripts_ask_for_the_narrow_ones(self):
+        for name in ("setup", "google_api"):
+            self.assertEqual(load(name).SCOPES, [self.AUTH + s for s in self.OURS], name)
+
+    def test_commands_that_google_would_refuse_are_not_offered(self):
+        # None of these methods accepts a scope of ours, says Google's own API description.
+        refused = {("gmail", "send"), ("gmail", "reply"), ("gmail", "modify"), ("contacts", "list")}
+        self.assertEqual({args[:2] for script, args in documented() if script == "google_api"} & refused, set())
+        text = (SKILL / "SKILL.md").read_text()
+        for group, action in refused:
+            self.assertIn(f"`{group} {action}`", text)  # named as refused, not left to be guessed
+
+    def test_setup_names_every_api_the_scopes_need(self):
+        step = (SKILL / "SKILL.md").read_text().split("### Step 2")[1].split("### Step 3")[0]
+        for api in ("Gmail", "Google Calendar", "Google Tasks", "Google Docs", "Google Drive"):
+            self.assertIn(f"{api} API", step)
+
+
 if __name__ == "__main__":
     unittest.main()

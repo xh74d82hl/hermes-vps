@@ -19,7 +19,7 @@ metadata:
 
 # Google Workspace
 
-Gmail, Calendar, Drive, Contacts, Sheets, and Docs — through Hermes-managed OAuth and a thin CLI wrapper. When `gws` is installed, the skill uses it as the execution backend for broader Google Workspace coverage; otherwise it falls back to the bundled Python client implementation.
+Gmail (read-only), Calendar, Tasks, Docs, Drive, and Sheets — through Hermes-managed OAuth and a thin CLI wrapper. When `gws` is installed, the skill uses it as the execution backend for broader Google Workspace coverage; otherwise it falls back to the bundled Python client implementation.
 
 **When `references/personal.md` exists, read it first.** It holds the owner's own rules, is kept only on
 the box, and wins over the general text of this skill.
@@ -94,8 +94,8 @@ Tell the user:
 >    https://console.cloud.google.com/projectselector2/home/dashboard
 > 2. Enable the required APIs from the API Library:
 >    https://console.cloud.google.com/apis/library
->    Enable: Gmail API, Google Calendar API, Google Drive API,
->    Google Sheets API, Google Docs API, People API
+>    Enable: Gmail API, Google Calendar API, Google Tasks API,
+>    Google Docs API, Google Drive API (and Google Sheets API, for spreadsheets)
 > 3. Create the OAuth client here:
 >    https://console.cloud.google.com/apis/credentials
 >    Credentials → Create Credentials → OAuth 2.0 Client ID
@@ -163,6 +163,24 @@ Should print `AUTHENTICATED`. Setup is complete — token refreshes automaticall
 - If `gws` is installed, `google_api.py` points it at the same `~/.hermes/google_token.json` credentials file. Users do not need to run a separate `gws auth login` flow.
 - To revoke: `$GSETUP --revoke`
 
+## What this installation may do
+
+The permissions are fixed and narrow on purpose. A new authorization grants the same ones, so do not
+offer it as a way around a refusal.
+
+| Service | Allowed | Refused by Google |
+|---|---|---|
+| Gmail | search, read, list labels | `gmail send`, `gmail reply`, `gmail modify`: mail is read-only |
+| Calendar | read, create and delete events | |
+| Tasks | everything | |
+| Docs | read and edit any Doc whose ID the user gives; create | |
+| Drive, Sheets | only files the agent created itself | the user's other files: they do not even show in a search |
+| Contacts | nothing | `contacts list` |
+
+For a refused command, say plainly that this installation cannot do it, and offer what it can: the
+text of a reply for the user to send, for example. The script still has these commands, because it is
+shared with the stock skill; they end in `403`.
+
 ## Usage
 
 All commands go through the API script. Set `GAPI` as a shorthand:
@@ -185,19 +203,8 @@ $GAPI gmail search "in:inbox" --max 5
 # Read one message: the plain text, or the HTML turned into text (links in brackets, no attachments)
 $GAPI gmail get MESSAGE_ID
 
-# Send
-$GAPI gmail send --to user@example.com --subject "Hello" --body "Message text"
-$GAPI gmail send --to user@example.com --subject "Report" --body "<h1>Q4</h1><p>Details...</p>" --html
-$GAPI gmail send --to user@example.com --subject "Hello" --from '"Research Agent" <user@example.com>' --body "Message text"
-
-# Reply (automatically threads and sets In-Reply-To)
-$GAPI gmail reply MESSAGE_ID --body "Thanks, that works for me."
-$GAPI gmail reply MESSAGE_ID --from '"Support Bot" <user@example.com>' --body "Thanks"
-
-# Labels
+# Labels (names and IDs; they cannot be changed)
 $GAPI gmail labels
-$GAPI gmail modify MESSAGE_ID --add-labels LABEL_ID
-$GAPI gmail modify MESSAGE_ID --remove-labels UNREAD
 ```
 
 ### Calendar
@@ -249,12 +256,6 @@ $GAPI drive share FILE_ID --type domain --domain example.com --role reader
 # Delete — defaults to trash (reversible). Use --permanent to skip the trash.
 $GAPI drive delete FILE_ID
 $GAPI drive delete FILE_ID --permanent
-```
-
-### Contacts
-
-```bash
-$GAPI contacts list --max 20
 ```
 
 ### Sheets
@@ -323,8 +324,8 @@ $GAPI drive search "name contains 'Note:'" --raw-query --max 20
 ```
 
 - Google **Keep** has no API for personal accounts — never promise Keep access.
-- With the granted `drive.file` scope the agent only sees Docs it created itself (or that were
-  opened with it). Reading older Docs needs the broader `auth/drive` scope and a re-authorization.
+- `drive search` only finds Docs the agent created itself. To read or extend an older one, ask the
+  user for its link: `docs get` and `docs append` work with the ID in it.
 
 ## Output Format
 
@@ -332,7 +333,6 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 
 - **Gmail search**: `[{id, threadId, from, to, subject, date, snippet, labels}]`
 - **Gmail get**: `{id, threadId, from, to, subject, date, labels, body}`
-- **Gmail send/reply**: `{status: "sent", id, threadId}`
 - **Calendar list**: `[{id, summary, start, end, location, description, htmlLink}]`
 - **Calendar create**: `{status: "created", id, summary, htmlLink}`
 - **Drive search**: `[{id, name, mimeType, modifiedTime, webViewLink}]`
@@ -342,7 +342,6 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 - **Drive create-folder**: `{status: "created", id, name, webViewLink}`
 - **Drive share**: `{status: "shared", permissionId, fileId, role, type}`
 - **Drive delete**: `{status: "trashed" | "deleted", fileId, permanent}`
-- **Contacts list**: `[{name, emails: [...], phones: [...]}]`
 - **Sheets get**: `[[cell, cell, ...], ...]`
 - **Sheets create**: `{status: "created", spreadsheetId, title, spreadsheetUrl}`
 - **Docs create**: `{status: "created", documentId, title, url}`
@@ -359,7 +358,7 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 4. **Calendar times must include timezone** — always use ISO 8601 with offset (e.g., `2026-03-01T10:00:00-06:00`) or UTC (`Z`).
 5. **Respect rate limits** — avoid rapid-fire sequential API calls. Batch reads when possible.
 6. **Prefer `google_api.py` over raw REST** — it already base64url-decodes MIME bodies and strips HTML to text. Raw `curl` against the Gmail API forces manual decoding/parsing and is slower and error-prone.
-7. **Confirm scopes before write operations** — a token granted only `gmail.readonly` cannot send/reply/modify/label; those calls fail with `403 Insufficient Permission`. Check what the token can do (or just attempt and read the error) before promising a mutation; if it is read-only, tell the user plainly and offer re-auth (`$GSETUP --revoke` then Steps 3-5) instead of failing mid-action.
+7. **Know what is refused before promising it** — see *What this installation may do*. If a call fails with `403 Insufficient Permission`, tell the user plainly instead of retrying or failing mid-action.
 8. **For "latest issue of newsletter X"** — search by sender (`from:`) rather than subject keywords (multi-word unquoted queries match broadly; quoted phrases return nothing unless an exact contiguous substring). Take the newest result and read it with `gmail get`; newsletter bodies are long — summarize rather than dumping.
 9. **Reminders**: "remind me to X" → `tasks create --due ...`; if the hour matters, a
    Calendar event with a reminder. Never claim you set a Keep reminder.
@@ -371,8 +370,8 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 |---------|-----|
 | `NOT_AUTHENTICATED` | Run setup Steps 2-5 above |
 | `REFRESH_FAILED` | Token revoked or expired — redo Steps 3-5 |
-| `HttpError 403: Insufficient Permission` | Missing API scope — `$GSETUP --revoke` then redo Steps 3-5 |
-| `AUTHENTICATED (partial)` or "Token missing scopes" | New write capabilities (Drive write/delete, Docs create/edit) require re-authorization. `$GSETUP --revoke` then redo Steps 3-5 to grant the upgraded scopes. |
+| `HttpError 403: Insufficient Permission` | The command is outside this installation's permissions (see the table above), or the user unticked that one: only then redo Steps 3-5 |
+| `AUTHENTICATED (partial)` or "Token missing scopes" | Valid. The listed permissions were not granted: if the user wants them now, `$GSETUP --revoke` then redo Steps 3-5. |
 | `HttpError 403: Access Not Configured` | API not enabled — user needs to enable it in Google Cloud Console |
 | `ModuleNotFoundError` | Run `$GSETUP --install-deps` |
 | Advanced Protection blocks auth | Workspace admin must allowlist the OAuth client ID |

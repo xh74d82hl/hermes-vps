@@ -301,8 +301,9 @@ The due date is `YYYY-MM-DD`; Tasks alerts on that date, so anything needing a s
 belongs in a calendar event. Notes are ordinary Google Docs, titled `Note: ...` so a search finds
 them. Google Keep has no API for personal accounts and cannot be used.
 
-The `drive.file` scope only exposes files the agent created itself — the notes it writes, not your
-existing documents. Reading older Docs needs the wider `auth/drive` scope and another authorization.
+The `drive.file` scope only exposes files the agent created itself, so a search never finds your
+existing documents. The `documents` scope is wider: the agent can read and edit any Doc whose link it
+is given. Untick it on the consent page if you do not want that.
 
 The two files that matter afterwards:
 
