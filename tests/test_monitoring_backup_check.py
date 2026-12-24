@@ -108,6 +108,7 @@ class BackupCheckTest(unittest.TestCase):
         self.last_good.write_text(EARLIER)
         self.failure()
         self.assertEqual(self.last_good.read_text(), EARLIER)
+        self.assertEqual(list(self.state.iterdir()), [self.last_good])  # nor what restic said, uncensored
 
     @unittest.skipIf(os.getuid() == 0, "root writes everywhere")
     def test_a_good_run_that_cannot_be_recorded_is_a_failure(self):
@@ -132,6 +133,7 @@ class BackupCheckTest(unittest.TestCase):
         self.assertIn("using temporary cache\nread all data as ***\n", said)
         self.assertNotIn(SECRETS["AWS_ACCESS_KEY_ID"], said)
         self.assertEqual(self.last_good.read_text(), EARLIER)
+        self.assertEqual(list(self.state.iterdir()), [self.last_good])
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ restic unlock >/dev/null 2>&1
 # It takes the repository's exclusive lock, so give a backup that is still running time to finish.
 # Its output goes to a file: the unit's time limit ends every process, and a pipe would lose it.
 how="failed"
+trap 'rm -f "$STATE/output"' EXIT   # it may quote a credential
 trap 'how="stopped, probably by the time limit of the unit"' TERM
 restic check --read-data --retry-lock 15m > "$STATE/output" 2>&1
 RC=$?
