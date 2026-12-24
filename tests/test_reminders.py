@@ -1,0 +1,249 @@
+"""hermes-remind against a temp HERMES_HOME, a fake `hermes` and a fake google_api.py."""
+
+import importlib.util
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "hermes-remind.py"
+
+# Flags are files in the sandbox, so a test can switch a failure on and off between calls.
+FAKE_HERMES = '''#!@PY@ -B
+import json, sqlite3, sys, uuid
+from pathlib import Path
+base = Path(__file__).resolve().parents[1]
+home = base / "home"
+jobs_file = home / "cron" / "jobs.json"
+args = sys.argv[1:]
+
+def load():
+    return json.loads(jobs_file.read_text())["jobs"]
+
+def save(jobs):
+    jobs_file.write_text(json.dumps({"jobs": jobs}))
+
+def db_state():
+    """Can another process write right now, and what do the rows say?"""
+    conn = sqlite3.connect(home / "reminders.db", timeout=0)
+    rows = dict(conn.execute("SELECT id, status FROM reminders").fetchall())
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.rollback()
+        return False, rows
+    except sqlite3.OperationalError:
+        return True, rows
+
+locked, rows = db_state()
+with (base / "hermes.log").open("a") as log:
+    log.write(json.dumps({"args": args, "locked": locked, "rows": rows,
+                          "names": [j["name"] for j in load()]}) + "\\n")
+
+if args[:2] == ["cron", "create"]:
+    name = args[args.index("--name") + 1]
+    fail = base / "FAIL_CREATE"
+    if fail.exists() and fail.read_text() in ("", name):
+        sys.exit("gateway: boom")
+    save(load() + [{"id": uuid.uuid4().hex[:8], "name": name, "next_run_at": args[2]}])
+elif args[:2] == ["cron", "remove"]:
+    if (base / "FAIL_REMOVE").exists():
+        sys.exit("remove: boom")
+    hits = [j for j in load() if args[2] in (j["id"], j["name"])]
+    if len(hits) != 1:
+        sys.exit("not found or ambiguous")
+    save([j for j in load() if j is not hits[0] and j["id"] != hits[0]["id"]])
+'''
+
+FAKE_GOOGLE = '''
+import json, sys
+from pathlib import Path
+base = Path(__file__).resolve().parents[5]
+
+class HttpError(Exception):
+    def __init__(self, status):
+        super().__init__(f"HttpError {status}")
+        self.resp = type("Resp", (), {"status": status})()
+
+class Call:
+    def __init__(self, path, kwargs):
+        self.path, self.kwargs = path, kwargs
+    def execute(self):
+        if (base / "GOOGLE_FAIL").exists():
+            raise RuntimeError("invalid_grant: Token has been expired or revoked")
+        if (base / "GOOGLE_EXIT").exists():
+            print("Token is invalid. Re-run setup.")
+            sys.exit(1)
+        if (base / "GOOGLE_GONE").exists():
+            raise HttpError(410)
+        with (base / "google.log").open("a") as log:
+            log.write(json.dumps([self.path, self.kwargs]) + "\\n")
+        return {"id": self.path.split(".")[0] + "-1"}
+
+class Resource:
+    def __init__(self, name):
+        self.name = name
+    def __getattr__(self, method):
+        return lambda **kwargs: Call(f"{self.name}.{method}", kwargs)
+
+class Service:
+    def events(self):
+        return Resource("events")
+    def tasks(self):
+        return Resource("tasks")
+
+def build_service(api, version):
+    return Service()
+
+def _tasks_service():
+    return Service()
+
+def _rfc3339_due(day):
+    return day + "T00:00:00.000Z"
+'''
+
+# The table exactly as the previous version created it: the live database is this one.
+OLD_SCHEMA = """
+CREATE TABLE IF NOT EXISTS reminders (
+    id          TEXT PRIMARY KEY,
+    text        TEXT NOT NULL,
+    at          TEXT NOT NULL,
+    mirror      TEXT NOT NULL DEFAULT 'calendar',
+    voice       INTEGER NOT NULL DEFAULT 0,
+    event_id    TEXT,
+    task_id     TEXT,
+    job_id      TEXT,
+    status      TEXT NOT NULL DEFAULT 'pending',
+    created_at  TEXT NOT NULL,
+    fired_at    TEXT,
+    note        TEXT
+);
+"""
+
+ID = re.compile(r"r-[0-9a-z]{4}")
+ERROR_LINE = "Errore: il promemoria non è programmato"
+
+
+def local(**delta):
+    return datetime.now().astimezone() + timedelta(**delta)
+
+
+class Sandbox(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.home = self.base / "home"
+        (self.home / "cron").mkdir(parents=True)
+        (self.home / "cron" / "jobs.json").write_text('{"jobs": []}')
+        google = self.home / "skills/productivity/google-workspace/scripts/google_api.py"
+        google.parent.mkdir(parents=True)
+        google.write_text(FAKE_GOOGLE)
+        self.hermes = self.base / "bin" / "hermes"
+        self.hermes.parent.mkdir()
+        self.hermes.write_text(FAKE_HERMES.replace("@PY@", sys.executable))
+        self.hermes.chmod(0o755)
+        self.env = dict(os.environ, HERMES_HOME=str(self.home), HOME=str(self.base),
+                        PATH=f"{self.hermes.parent}:/usr/bin:/bin",
+                        PYTHONDONTWRITEBYTECODE="1")
+        self.env.pop("HERMES_REMIND_DELIVER", None)
+
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPT), *args],
+                              capture_output=True, text=True, env=self.env)
+
+    def ok(self, *args):
+        proc = self.run_cli(*args)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return proc.stdout
+
+    def flag(self, name, content=""):
+        (self.base / name).write_text(content)
+
+    def unflag(self, name):
+        (self.base / name).unlink()
+
+    def sql(self, query, *params):
+        conn = sqlite3.connect(self.home / "reminders.db")
+        conn.row_factory = sqlite3.Row
+        conn.executescript(OLD_SCHEMA)
+        rows = conn.execute(query, params).fetchall()
+        conn.commit()
+        conn.close()
+        return rows
+
+    def add(self, rid, text, at, status="pending", **extra):
+        """A row as the previous version wrote it."""
+        cols = {"id": rid, "text": text, "at": at.isoformat(), "mirror": "none", "status": status,
+                "created_at": local(days=-1).isoformat(), **extra}
+        self.sql(f"INSERT INTO reminders ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                 *cols.values())
+
+    def row(self, rid):
+        return self.sql("SELECT * FROM reminders WHERE id=?", rid)[0]
+
+    def jobs(self):
+        return json.loads((self.home / "cron" / "jobs.json").read_text())["jobs"]
+
+    def add_job(self, rid, at):
+        jobs = self.jobs() + [{"id": f"old-{rid}", "name": f"remind:{rid}", "next_run_at": at.isoformat()}]
+        (self.home / "cron" / "jobs.json").write_text(json.dumps({"jobs": jobs}))
+
+    def log(self, name):
+        path = self.base / name
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def google(self):
+        return self.log("google.log")
+
+
+class Fire(Sandbox):
+    def test_pending_prints_time_and_text(self):
+        self.add("r-aaaa", "chiamare alfa", local())
+        self.assertRegex(self.ok("fire", "r-aaaa"), r"^Promemoria \d\d:\d\d — chiamare alfa\n$")
+        self.assertEqual(self.row("r-aaaa")["status"], "fired")
+        self.assertEqual(self.ok("fire", "r-aaaa"), "")
+
+    def test_label_is_local_whatever_offset_was_stored(self):
+        at = local(minutes=-1)
+        other = timezone(at.utcoffset() + timedelta(hours=1))
+        self.add("r-aaaa", "chiamare alfa", at.astimezone(other))
+        self.add("r-bbbb", "pagare beta", at.astimezone(other))
+        self.assertTrue(self.ok("fire", "r-aaaa").startswith(f"Promemoria {at:%H:%M} — "))
+        self.assertIn(f"r-bbbb  {at:%Y-%m-%dT%H:%M}  pagare beta  [pending, none]", self.ok("list"))
+
+    def test_missing_audio_is_a_clean_line(self):
+        self.add("r-aaaa", "chiamare alfa", local(), voice=1)
+        proc = self.run_cli("fire", "r-aaaa")
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout.splitlines()[1:], ["(audio non disponibile)"])
+        self.assertIn("edge-tts", proc.stderr)
+
+
+class New(Sandbox):
+    def test_date_only_asks_for_the_hour(self):
+        for mirror in ("calendar", "none"):
+            proc = self.run_cli("new", "--text", "delta", "--at", "2099-01-10", "--mirror", mirror)
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(proc.stderr, "manca l'ora: a che ora, il 10/01/2099?\n")
+        self.assertEqual(self.jobs(), [])
+        self.assertEqual(self.ok("list"), "nessun promemoria\n")
+
+    def test_date_only_task_rings_at_nine(self):
+        out = self.ok("new", "--text", "delta", "--at", "2099-01-10", "--mirror", "task", "--id", "r-aaaa")
+        self.assertEqual(out, "Sab 10/01/2099 09:00 — delta\n")
+        self.assertEqual(self.google()[0][1]["body"]["due"], "2099-01-10T00:00:00.000Z")
+
+    def test_garbage_time_is_one_clean_line(self):
+        proc = self.run_cli("new", "--text", "delta", "--at", "domani alle 9", "--mirror", "none")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(len(proc.stderr.splitlines()), 1, proc.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

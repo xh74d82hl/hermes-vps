@@ -1,7 +1,7 @@
 ---
 name: reminders
 description: "Promemoria che suonano davvero: chiedi cosa/quando, mettili su Google Calendar o Tasks e su Telegram. Usa per 'ricordami', 'remind me', 'promemoria', 'sveglia', 'tra 20 minuti', 'non dimenticare'."
-version: 1.0.2
+version: 1.1.0
 author: Hermes VPS setup
 license: MIT
 platforms: [linux, macos]
@@ -40,7 +40,10 @@ hermes-remind rm r-7f3a
 
 `--at` takes an ISO timestamp **with the offset** (Europe/Rome, e.g. `+01:00` in
 winter, `+02:00` in summer) or a relative form (`in 20m`, `in 2h`, `in 1d`).
-Never pass natural language (`domani 9`) — resolve it first.
+Never pass natural language (`domani 9`) — resolve it first. A bare date
+(`2027-01-10`) is refused with `manca l'ora: ...`: ask for the hour. The one exception is
+`--mirror task`, where a bare date rings on Telegram at 09:00 of that day (never at
+midnight), and the line it prints says so. For today, always pass an hour.
 
 ## What to ask, and when to shut up
 
@@ -70,7 +73,7 @@ Hard rules:
 | Situation | Flag |
 |---|---|
 | has a time of day | `--mirror calendar` (default): event + popup at that minute, free/busy transparent |
-| date only, or they said "mettilo in lista" | `--mirror task`: Google Task with that due date |
+| date only, or they said "mettilo in lista" | `--mirror task`: Google Task with that due date; with a bare date Telegram rings at 09:00 |
 | they said "non metterlo sul calendario" / it is trivial | `--mirror none`: Telegram only |
 
 The clock is always Telegram, because **the Google Tasks API cannot store a time**

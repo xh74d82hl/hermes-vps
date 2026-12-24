@@ -36,7 +36,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 HERMES_HOME = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")).expanduser()
@@ -51,6 +51,7 @@ DEFAULT_DELIVER = os.environ.get("HERMES_REMIND_DELIVER", "telegram")
 EVENT_MINUTES = 15
 LATE_MINUTES = 15
 STALE_HOURS = 24
+DATE_ONLY_HOUR = 9  # a Task with no hour rings in the morning, not at midnight
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS reminders (
@@ -120,6 +121,20 @@ def parse_instant(value: str) -> datetime:
     if dt.tzinfo is None:
         dt = dt.astimezone()  # attach the machine zone, which is the user's zone
     return dt
+
+
+def parse_new_at(value: str, mirror: str) -> datetime:
+    """`--at` as typed: a bare date must not silently ring at midnight."""
+    try:
+        day = date.fromisoformat(value.strip())
+    except ValueError:
+        try:
+            return parse_instant(value)
+        except ValueError:
+            raise SystemExit(f"orario non valido: {value!r} (usa 2027-01-10T09:00 o 'in 20m')") from None
+    if mirror != "task":
+        raise SystemExit(f"manca l'ora: a che ora, il {day:%d/%m/%Y}?")
+    return datetime.combine(day, time(DATE_ONLY_HOUR)).astimezone()
 
 
 def parse_duration(value: str) -> timedelta:
@@ -361,7 +376,7 @@ def synth_voice(rid: str, text: str) -> str:
 
 
 def cmd_new(args) -> None:
-    at = parse_instant(args.at)
+    at = parse_new_at(args.at, args.mirror)
     if at <= now():
         raise SystemExit(f"l'istante è già passato: {at.isoformat()}")
     rid = args.id or new_id()
@@ -415,7 +430,7 @@ def cmd_fire(args) -> None:
     row = conn.execute("SELECT * FROM reminders WHERE id=?", (args.id,)).fetchone()
     if row is None or row["status"] != "pending":
         return  # silent: nothing to deliver
-    at = parse_instant(row["at"])
+    at = parse_instant(row["at"]).astimezone()  # the stored offset is wrong after a DST change
     delta = now() - at
     label = at.strftime("%H:%M")
     if delta > timedelta(hours=STALE_HOURS):
@@ -435,7 +450,8 @@ def cmd_fire(args) -> None:
         try:
             print(f"MEDIA:{synth_voice(row['id'], row['text'])}")
         except Exception as exc:  # keep the text; a missing voice must not eat the reminder
-            print(f"(audio non disponibile: {exc})")
+            print("(audio non disponibile)")
+            print(f"voice: {exc}", file=sys.stderr)  # stdout is the chat
 
 
 def cmd_list(args) -> None:
@@ -448,7 +464,8 @@ def cmd_list(args) -> None:
     for r in rows:
         mark = {"pending": "·", "fired": "✓", "done": "✓✓", "missed": "!", "snoozed": "»",
                 "cancelled": "x", "unscheduled": "?"}.get(r["status"], "?")
-        print(f"{mark} {r['id']}  {r['at'][:16]}  {r['text'][:60]}  [{r['status']}, {r['mirror']}]")
+        at = parse_instant(r["at"]).astimezone().isoformat()[:16]
+        print(f"{mark} {r['id']}  {at}  {r['text'][:60]}  [{r['status']}, {r['mirror']}]")
 
 
 def cmd_done(args) -> None:
