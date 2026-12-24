@@ -36,6 +36,20 @@ trap 'exit 1' INT TERM
 SRC="/home/$AGENT_USER/.hermes"
 DUMP=/var/backups/hermes-dbs
 mkdir -p "\$DUMP"; chmod 700 "\$DUMP"
+# As the agent: opening a live database creates -wal and -shm files next to it, and root must not
+# write below a home whose paths the agent controls. Root only receives the finished copy, and
+# checks that before it counts. The timeout waits for a writer to finish.
+dump() { # database
+  sudo -u $AGENT_USER env HOME=/home/$AGENT_USER sh -c '
+    set -eu
+    umask 077
+    copy="\$(mktemp "\$HOME/.hermes-dump.XXXXXX")"
+    trap "rm -f \"\$copy\"" EXIT
+    trap "exit 1" INT TERM
+    sqlite3 "\$1" ".timeout 30000" ".backup \$copy" >&2
+    cat "\$copy"
+  ' sh "\$1"
+}
 # Consistent copies of live SQLite DBs (WAL-safe).
 # NOTE: the copy gets a .dump suffix on purpose — the *.db exclude below would otherwise
 # drop the dumps too, and you would back up the config but not the actual memory/state.
@@ -53,9 +67,9 @@ for db in "\${dbs[@]}"; do
   check=""
   rm -f "\$new" "\$new"-*
   # .backup copies a damaged page and exits 0, so the copy must pass the drill's own check
-  # before it replaces the last good one. The timeout waits for a writer to finish.
+  # before it replaces the last good one.
   # The rm drops the -wal/-shm of an interrupted sqlite3: beside a new dump they could spoil it.
-  if sqlite3 "\$db" ".timeout 30000" ".backup '\$new'" \\
+  if dump "\$db" > "\$new" \\
     && check="\$(sqlite3 "\$new" 'PRAGMA integrity_check(1);' 2>&1)" && [ "\$check" = ok ] \\
     && rm -f "\$out-wal" "\$out-shm" && mv -f "\$new" "\$out"; then
     continue

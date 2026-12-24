@@ -17,8 +17,8 @@ HOME = f"/home/{AGENT}"
 SKILLS = f"{HOME}/.hermes/skills/productivity"
 UNITS = "/etc/systemd/system"
 TIMERS = [f"hermes-{t}.timer" for t in ("backup", "bank-sync", "health", "guard", "drill")]
-ALL_INSTALLERS = ["setup-backup", "install-alerts", "install-ops", "install-reminders",
-                  "install-finance"]
+ALL_INSTALLERS = ["bootstrap", "setup-backup", "install-alerts", "install-ops", "install-reminders",
+                  "install-finance", "install-google"]
 
 TOOLS = """awk basename bash cat chmod cmp cp cut date diff dirname env false find git grep head
 ls mkdir mktemp mv readlink realpath rm sed sh sha256sum sort tail tee touch tr true uniq wc""".split()
@@ -29,27 +29,37 @@ pdftotext restic sysctl timedatectl ufw usermod""".split()
 STUBS = {
     "id": 'if [ "$*" = "-u" ]; then echo "${BOX_UID:-0}"; else echo 1001; fi\n',
     # An ordinary user cannot chown: note the owner, install without it.
-    "install": """args=(); owner=root
+    "install": """args=(); owner="${BOX_AS:+@AGENT@}"; owner="${owner:-root}"
 while [ $# -gt 0 ]; do
   case "$1" in -o) owner="$2"; shift 2 ;; -g) shift 2 ;; *) args+=("$1"); shift ;; esac
 done
 for a in "${args[@]}"; do printf '%s %s\\n' "$owner" "$a" >> "$BOX/owners"; done
 exec @INSTALL@ "${args[@]}"
 """,
-    "stat": """out="$(@STAT@ "$@")" || exit 1
-[ "${@: -1}" != "${BOX_FOREIGN:-}" ] || out="${out%% *} nobody:nogroup"
-printf '%s\\n' "$out"
+    # Answers with the owner the installers asked for: here every file belongs to whoever runs the tests.
+    "stat": """path="${@: -1}"
+owner="$(awk -v p="$path" 'substr($0, index($0, " ") + 1) == p { o = $1 } END { print o }' "$BOX/owners" 2>/dev/null)"
+owner="${owner:-root}"; group="$owner"
+[ "$path" != "${BOX_FOREIGN:-}" ] || { owner=nobody; group=nogroup; }
+args=(); for a in "$@"; do a="${a//%U/$owner}"; args+=("${a//%G/$group}"); done
+exec @STAT@ "${args[@]}"
 """,
     "systemctl": LOG + """if [ "$1" = is-enabled ]; then
   state="$(cat "$BOX/timers/$2" 2>/dev/null || echo not-found)"
   echo "$state"; [ "$state" = enabled ]
 fi
 """,
-    # Runs nothing unless asked; BOX_AS tells the callee it was not started by root.
+    # Runs the file tools of the installers, and anything else only if asked. BOX_AS tells the
+    # callee that root did not start it.
     "sudo": LOG + """pwd > "$BOX/sudo_cwd"
-[ -z "${BOX_SUDO_FAILS:-}" ] || exit 1
-[ -n "${BOX_SUDO_EXEC:-}" ] || exit 0
 while :; do case "$1" in -n|-H) shift ;; -u) shift 2 ;; *) break ;; esac; done
+i=0; [ "$1" != env ] || i=1
+cmd=("$@"); while [[ "${cmd[i]}" == *=* ]]; do i=$((i + 1)); done
+case "${cmd[i]}" in
+  sh|install|cat|mktemp|rm|stat) ;;
+  *) [ -z "${BOX_SUDO_FAILS:-}" ] || exit 1
+     [ -n "${BOX_SUDO_EXEC:-}" ] || exit 0 ;;
+esac
 BOX_AS=agent exec "$@"
 """,
     "curl": LOG + """while [ $# -gt 0 ]; do [ "$1" != -o ] || echo "exit 0" > "$2"; shift; done
@@ -71,6 +81,7 @@ class Box:
         self.bin, self.tmp, self.timers = self.dir / "bin", self.dir / "tmp", self.dir / "timers"
         for d in (self.root, self.bin, self.tmp, self.timers):
             d.mkdir()
+        self.root.chmod(0o700)  # it doubles as DESTDIR, which must be private
         shutil.copytree(REPO, self.clone, ignore=shutil.ignore_patterns(".git", "__pycache__", "tests"))
         (self.clone / "vars.env").write_text(
             f'ADMIN_USER=adminx\nADMIN_SSH_PUBKEY="ssh-ed25519 AAAAnew adminx"\nAGENT_USER={AGENT}\n')
@@ -82,7 +93,7 @@ class Box:
         for name, body in {**{s: LOG for s in SILENT}, **STUBS}.items():
             for real in ("install", "stat"):
                 body = body.replace(f"@{real.upper()}@", shutil.which(real))
-            self.script(self.bin / name, body)
+            self.script(self.bin / name, body.replace("@AGENT@", AGENT))
 
     @staticmethod
     def script(path, body):
@@ -111,7 +122,8 @@ class Box:
                               cwd=cwd or self.dir, stdin=stdin, capture_output=True, timeout=60)
 
     def render(self, installer, **env):
-        return self.run(f"scripts/{installer}.sh", **{"DESTDIR": str(self.root), **env})
+        script = "bootstrap.sh" if installer == "bootstrap" else f"scripts/{installer}.sh"
+        return self.run(script, **{"DESTDIR": str(self.root), **env})
 
     def install_all(self):
         """The fake root as a freshly installed box: every file in place, every timer enabled."""

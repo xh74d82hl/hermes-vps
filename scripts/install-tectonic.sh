@@ -5,6 +5,11 @@ set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$HERE/vars.env"
+AGENT_USER="${AGENT_USER:?}"
+AGENT_HOME="/home/$AGENT_USER"
+DESTDIR=""   # not part of the drift check: the release asset changes
+. "$HERE/scripts/install-agent-files.sh"
+cd /
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT; chmod 755 "$TMP"
 
 URL="$(curl -fsSL https://api.github.com/repos/tectonic-typesetting/tectonic/releases/latest \
@@ -14,7 +19,6 @@ echo "Downloading $URL"
 curl -fsSL "$URL" -o "$TMP/tectonic.tgz"
 echo "SHA256: $(sha256sum "$TMP/tectonic.tgz" | cut -d' ' -f1)"
 tar -xzf "$TMP/tectonic.tgz" -C "$TMP"
-install -d -o "$AGENT_USER" -g "$AGENT_USER" "/home/$AGENT_USER/.local/bin"
-install -T -m 755 -o "$AGENT_USER" -g "$AGENT_USER" "$TMP/tectonic" "/home/$AGENT_USER/.local/bin/tectonic"
+agent_file 755 "$TMP/tectonic" .local/bin/tectonic
 echo "Installed. Test as $AGENT_USER on a real document: tectonic main.tex  (watch 'free -h' meanwhile)"
 echo "If a custom class/package fails, compile in GitHub Actions instead."

@@ -183,16 +183,29 @@ grant: `gmail.readonly`, `calendar.readonly`, `calendar.events` — read mail, r
 create/modify events. With these, nothing can send or delete mail. Tasks and notes are covered at
 the end of this section, if you want them.
 
-> **Check `SCOPES` in the skill's `setup.py` before you authorize.** The stock `google-workspace`
-> skill requests `gmail.send`, `gmail.modify` and full `drive`, and has no `tasks` or `docs`
-> commands. The narrow scopes and those commands come from a local patch that is not in this repo
-> yet: on a stock skill, edit `SCOPES` down to the list above first.
+### Our own copy of the Google skill
+
+`skills/google-workspace` is the Hermes skill with our changes, and `install-google.sh` installs it:
+
+- **Narrower scopes.** The stock skill asks for `gmail.send`, `gmail.modify`, full `drive`, `contacts`
+  and `spreadsheets`. Ours asks only for the scopes in this section.
+- **Google Tasks.** The stock skill has no `tasks` commands, and `hermes-remind` needs them.
+- **Hermes 1.x no longer bundles the skill**: there it is an optional one. Do not install the stock
+  copy over ours.
+
+Your own rules go in `references/personal.md`, beside the installed skill: what the brief should look
+at, what the agent may write without asking. The skill reads that file first and it wins over the
+general text. It exists only on the box: git ignores it, `install-google.sh` and `verify-deploy.sh`
+leave it alone, and the nightly backup saves it with the rest of `~/.hermes`.
+
+### Steps
 
 1. <https://console.cloud.google.com> → new project (e.g. `hermes-agent`).
 2. **APIs & Services → Library**: enable **Gmail API** and **Google Calendar API**.
 3. **OAuth consent screen**: User type *External*, app name `hermes`, your address as support
    contact, and add **yourself** as a test user.
-   Scopes: `.../auth/gmail.readonly`, `.../auth/calendar.readonly`, `.../auth/calendar.events`.
+   Scopes: `.../auth/gmail.readonly`, `.../auth/calendar.readonly`, `.../auth/calendar.events`, plus
+   the three under *Tasks and notes* if you want them.
 4. **Credentials → Create credentials → OAuth client ID → Desktop app** → download the JSON.
 5. Install the `hermes-python` wrapper, which finds the interpreter that has the Google libraries
    (`install-reminders.sh` in §9 installs it too):
@@ -202,6 +215,17 @@ the end of this section, if you want them.
 install -D -m 755 /opt/hermes-vps/examples/hermes-python ~/.local/bin/hermes-python
 ~/.local/bin/hermes-python -c 'print("ok")'   # if no venv has the libraries, it prints the install command
 ```
+
+   Then the skill:
+
+```bash
+# as the admin
+sudo bash /opt/hermes-vps/scripts/install-google.sh
+```
+
+   Hermes 0.22 comes with the stock copy already in place, and the installer refuses to overwrite it
+   because it cannot tell it from your own edits. The first time, on a fresh install only, run
+   `sudo env FORCE=1 bash /opt/hermes-vps/scripts/install-google.sh`.
 
    Then copy the JSON to the VPS and register it (the file is a credential: `0600`):
 
@@ -228,6 +252,9 @@ sudo rm /home/<AGENT_USER>/gs.json
 ~/.local/bin/hermes-python ~/.hermes/skills/productivity/google-workspace/scripts/setup.py --check-live   # LIVE_CHECK_OK
 ```
 
+   The consent page lists all six scopes. If you do not want tasks and notes, untick those three:
+   `--check` then says `AUTHENTICATED (partial)`, which still counts as valid.
+
 7. **Publish the app** (OAuth consent screen → *Publish app*). While the app stays in
    *Testing*, Google expires the refresh token after **7 days** and you re-authorize weekly.
    Publishing with restricted scopes keeps showing an "unverified app" warning — acceptable for
@@ -246,7 +273,7 @@ agent ask, the API lets Google answer.
    - Google Docs API
    - Google Drive API
 
-2. **Add the scopes** to the list in step 3 above, and to `SCOPES` in `setup.py`:
+2. **Add the scopes** to the consent screen of step 3 above (the skill already asks for them):
 
    ```
    https://www.googleapis.com/auth/tasks
@@ -257,7 +284,7 @@ agent ask, the API lets Google answer.
 3. **Authorize again** (steps 6–7). The consent screen re-asks for the permissions you already
    granted; that is how Google refreshes the grant.
 
-4. **Use it** (`tasks` and `docs` need the patched skill, see the note at the top of this section):
+4. **Use it**:
 
    ```bash
    GAPI="$HOME/.local/bin/hermes-python $HOME/.hermes/skills/productivity/google-workspace/scripts/google_api.py"
@@ -270,12 +297,13 @@ agent ask, the API lets Google answer.
    $GAPI drive search "name contains 'Note:'" --raw-query
    ```
 
-The due date is `YYYY-MM-DD`; Tasks alerts on that date, so anything needing a specific hour
-belongs in a calendar event. Notes are ordinary Google Docs, titled `Note: ...` so a search finds
+The due date is `YYYY-MM-DD`; Tasks keeps no hour, so anything that must ring at one is a reminder
+(§9). Notes are ordinary Google Docs, titled `Note: ...` so a search finds
 them. Google Keep has no API for personal accounts and cannot be used.
 
-The `drive.file` scope only exposes files the agent created itself — the notes it writes, not your
-existing documents. Reading older Docs needs the wider `auth/drive` scope and another authorization.
+The `drive.file` scope only exposes files the agent created itself, so a search never finds your
+existing documents. The `documents` scope is wider: the agent can read and edit any Doc whose link it
+is given. Untick it on the consent page if you do not want that.
 
 The two files that matter afterwards:
 

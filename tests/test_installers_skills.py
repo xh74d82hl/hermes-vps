@@ -1,11 +1,14 @@
 """A skill edited on the box is never overwritten silently."""
 
+import os
 import shutil
 import unittest
 
 from installers.box import SKILLS, Box
 
-SKILLS_OF = {"install-finance": ("finance", "intake"), "install-reminders": ("reminders", "voice-brief")}
+SKILLS_OF = {"install-finance": ("finance", "intake"), "install-reminders": ("reminders", "voice-brief"),
+             "install-google": ("google-workspace",)}
+GOOGLE = f"{SKILLS}/google-workspace"
 
 
 class SkillGuard(unittest.TestCase):
@@ -97,6 +100,73 @@ class SkillGuard(unittest.TestCase):
         box = self.box("install-finance", {"finance": "finance v2\n"})
         shutil.rmtree(box.clone / ".git")
         self.assert_updated(box, "install-finance", box.render("install-finance"))
+
+
+class GoogleSkill(unittest.TestCase):
+    """The one skill made of several files: all are guarded, and nothing else there is touched."""
+
+    def setUp(self):
+        self.box = Box(self)
+        self.box.commit("first")
+        self.assertEqual(self.box.render("install-google").returncode, 0)
+
+    def test_every_file_of_the_repo_is_installed(self):
+        skill = self.box.clone / "skills/google-workspace"
+        self.assertEqual({p.removeprefix(GOOGLE) for p in self.box.files()}, set(self.box.files(skill)))
+
+    def test_an_edit_to_any_file_stops_before_any_write(self):
+        for path in list(self.box.files()):
+            with self.subTest(path):
+                target = self.box.at(path)
+                original = target.read_bytes()
+                target.write_bytes(original + b"# added on the box\n")
+                before = self.box.files()
+                done = self.box.render("install-google")
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(self.box.files(), before)
+                self.assertIn(f"edited on the box: {target}", done.stderr)
+                target.write_bytes(original)
+
+    def test_an_earlier_version_of_a_script_is_updated(self):
+        new = self.box.clone / "skills/google-workspace/scripts/setup.py"
+        new.write_text(new.read_text() + "# next version\n")
+        self.box.commit("second")
+        done = self.box.render("install-google")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(self.box.at(f"{GOOGLE}/scripts/setup.py").read_text().endswith("# next version\n"))
+
+    def test_bytecode_in_the_clone_is_neither_checked_nor_installed(self):
+        for tree in (self.box.clone / "skills/google-workspace", self.box.at(GOOGLE)):
+            (tree / "scripts/__pycache__").mkdir()
+            (tree / "scripts/__pycache__/setup.cpython-313.pyc").write_text(str(tree))
+        before = self.box.files()
+        done = self.box.render("install-google")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.box.files(), before)
+
+    def test_personal_rules_backups_and_credentials_beside_it_stay_as_they_are(self):
+        kept = [self.box.at(p) for p in (
+            f"{GOOGLE}/references/personal.md",  # the owner's rules, never in the repo
+            f"{GOOGLE}/SKILL.md.bak", f"{GOOGLE}/scripts/google_api.py.bak.1",
+            f"{SKILLS}/../../google_token.json", f"{SKILLS}/../../google_client_secret.json")]
+        for path in kept:
+            path.write_text(path.name)
+            path.chmod(0o600)
+            os.utime(path, (1, 1))
+        for force in ("", "1"):
+            self.assertEqual(self.box.render("install-google", FORCE=force).returncode, 0)
+        for path in kept:
+            found = path.stat()
+            self.assertEqual((path.read_text(), found.st_mode & 0o777, found.st_mtime), (path.name, 0o600, 1))
+
+    def test_a_second_run_changes_nothing(self):
+        before = self.box.files()
+        self.assertEqual(self.box.render("install-google").returncode, 0)
+        self.assertEqual(self.box.files(), before)
+
+    def test_a_skill_missing_from_the_repo_is_not_a_pass(self):
+        shutil.rmtree(self.box.clone / "skills/google-workspace")
+        self.assertNotEqual(self.box.render("install-google").returncode, 0)
 
 
 if __name__ == "__main__":

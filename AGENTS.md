@@ -55,7 +55,7 @@ Never write into the clone by hand: a dirty clone stops the next pull.
 | `~/.hermes/.env` | API keys: Telegram, Groq, Tavily… |
 | `~/.hermes/auth.json` | provider credentials from `hermes auth`, incl. opencode-go (`0600`) |
 | `~/.hermes/google_token.json` | Google OAuth (not env) |
-| `~/.hermes/skills/productivity/{finance,intake,reminders,voice-brief}` | local skills |
+| `~/.hermes/skills/productivity/{finance,intake,reminders,voice-brief,google-workspace}` | local skills |
 | `~/.hermes/scripts/` | `finance-ledger.py`, `hermes-remind.py`, `brief-*.sh` |
 | `~/.hermes/finance/finance.db` | the ledger (0600) |
 | `~/.hermes/finance/preferences.md` | the user's rules for money, read by the skill |
@@ -219,9 +219,13 @@ Steps 1-2 as the admin; steps 3-4 as the agent, because `/home/hermes` is `0700`
   `hermes-alert@%n.service`.
 - **Edit the repo, then run the installer; never edit `/usr/local/sbin/hermes-*`
   or `/etc/systemd/system/hermes-*` on the box.**
-  `sudo bash /opt/hermes-vps/scripts/verify-deploy.sh` compares every file the installers
-  write with what this repo would install, and exits 1 on drift. (`make verify` is the
+  `sudo bash /opt/hermes-vps/scripts/verify-deploy.sh` compares every file and directory
+  the installers write, and the files `bootstrap.sh` keeps in `/etc`, with what this repo would
+  install, and exits 1 on drift. (`make verify` is the
   same check, but the server has no `make`.)
+- **Root never writes below the agent's home**: the agent decides what a path there means, and a
+  planted link would send the write into the system. Installers use `agent_dir` and `agent_file`
+  from `scripts/install-agent-files.sh`, which write as the agent.
 - An installer refuses to overwrite a skill that was edited on the box. Bring the edit into
   the repo, or re-run it with `sudo env FORCE=1 bash …` to discard it.
 - `setup-backup.sh` expands `BACKUP_EXTRA_PATHS` when it writes

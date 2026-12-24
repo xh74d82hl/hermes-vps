@@ -5,6 +5,7 @@ import unittest
 from installers.box import AGENT, HOME, SKILLS, UNITS, Box
 
 SBIN, SCRIPTS = "/usr/local/sbin", f"{HOME}/.hermes/scripts"
+GOOGLE = f"{SKILLS}/google-workspace"
 EXPECTED = {
     "install-alerts": {
         f"{SBIN}/hermes-alert": 0o700,
@@ -33,6 +34,23 @@ EXPECTED = {
         f"{UNITS}/hermes-bank-sync.service": 0o644,
         f"{UNITS}/hermes-bank-sync.timer": 0o644,
     },
+    "install-google": {
+        f"{GOOGLE}/SKILL.md": 0o644,
+        f"{GOOGLE}/references/daily-brief.md": 0o644,
+        f"{GOOGLE}/references/gmail-search-syntax.md": 0o644,
+        f"{GOOGLE}/references/oauth-publishing.md": 0o644,
+        f"{GOOGLE}/scripts/_hermes_home.py": 0o644,
+        f"{GOOGLE}/scripts/google_api.py": 0o644,
+        f"{GOOGLE}/scripts/gws_bridge.py": 0o755,
+        f"{GOOGLE}/scripts/setup.py": 0o644,
+    },
+}
+DIRS = {
+    "install-reminders": {SCRIPTS: 0o755, f"{SCRIPTS}/reminders": 0o700,
+                          f"{SKILLS}/reminders": 0o755, f"{SKILLS}/voice-brief": 0o755},
+    "install-finance": {SCRIPTS: 0o755, f"{HOME}/.hermes/finance": 0o700,
+                        f"{SKILLS}/finance": 0o755, f"{SKILLS}/intake": 0o755},
+    "install-google": {GOOGLE: 0o755, f"{GOOGLE}/references": 0o755, f"{GOOGLE}/scripts": 0o755},
 }
 
 
@@ -58,7 +76,7 @@ class Destdir(unittest.TestCase):
                 self.assertEqual(box.files(box.clone), before)
 
     def test_agent_files_belong_to_the_agent(self):
-        for installer in ("install-reminders", "install-finance"):
+        for installer in ("install-reminders", "install-finance", "install-google"):
             with self.subTest(installer):
                 box = Box(self)
                 self.assertEqual(box.render(installer).returncode, 0)
@@ -66,6 +84,30 @@ class Destdir(unittest.TestCase):
                 for path in EXPECTED[installer]:
                     if path.startswith(HOME):
                         self.assertEqual(owners.get(str(box.at(path))), AGENT, path)
+
+    def test_directories_get_their_own_mode_and_owner(self):
+        for installer, expected in DIRS.items():
+            with self.subTest(installer):
+                box = Box(self)
+                self.assertEqual(box.render(installer).returncode, 0)
+                for path, mode in expected.items():
+                    self.assertEqual(box.at(path).stat().st_mode & 0o7777, mode, path)
+                    self.assertEqual(box.owners().get(str(box.at(path))), AGENT, path)
+
+    def test_a_tree_others_can_enter_is_refused(self):
+        for installer in DIRS:
+            with self.subTest(installer):
+                box = Box(self)
+                box.root.chmod(0o755)
+                done = box.render(installer)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("must be yours and private", done.stderr)
+                self.assertEqual(box.files(), {})
+
+    def test_a_new_tree_is_created_private(self):
+        box = Box(self)
+        self.assertEqual(box.render("install-finance", DESTDIR=f"{box.dir}/new").returncode, 0)
+        self.assertEqual((box.dir / "new").stat().st_mode & 0o7777, 0o700)
 
     def test_relative_destdir_stays_where_it_was_asked(self):
         for installer, expected in EXPECTED.items():
@@ -101,6 +143,7 @@ class WithoutDestdir(unittest.TestCase):
             "install-ops": "systemctl enable --now hermes-health.timer hermes-guard.timer hermes-drill.timer",
             "install-reminders": None,
             "install-finance": "systemctl enable --now hermes-bank-sync.timer",
+            "install-google": None,
         }
         for installer, enable in timers.items():
             with self.subTest(installer):
@@ -108,9 +151,30 @@ class WithoutDestdir(unittest.TestCase):
                 credentials = {"/etc/hermes-alert.env": 0o600} if installer == "install-alerts" else {}
                 self.assertEqual({p: mode for p, (mode, _) in box.files().items()},
                                  {**EXPECTED[installer], **credentials})
-                self.assertEqual("systemctl daemon-reload" in box.calls(), installer != "install-reminders")
+                self.assertEqual("systemctl daemon-reload" in box.calls(),
+                                 installer not in ("install-reminders", "install-google"))
                 if enable:
                     self.assertIn(enable, box.calls())
+
+    def test_the_box_gets_what_the_render_shows(self):
+        # Two code paths: root writes a render, the agent writes its own home.
+        for installer in EXPECTED:
+            with self.subTest(installer):
+                box, _ = self.install(installer)
+                rendered = Box(self)
+                self.assertEqual(rendered.render(installer).returncode, 0)
+                for path in EXPECTED[installer]:
+                    self.assertEqual(box.at(path).read_text().replace(str(box.root), ""),
+                                     rendered.at(path).read_text(), path)
+                for path, mode in DIRS.get(installer, {}).items():
+                    self.assertEqual(box.at(path).stat().st_mode & 0o7777, mode, path)
+
+    def test_no_temporary_file_is_left_in_the_home(self):
+        for installer in DIRS:
+            with self.subTest(installer):
+                box, _ = self.install(installer)
+                self.assertEqual({p for p in box.files() if p.startswith(HOME)},
+                                 {p for p in EXPECTED[installer] if p.startswith(HOME)})
 
     def test_hints_name_units_that_exist(self):
         _, done = self.install("install-ops")

@@ -6,8 +6,9 @@
 #
 # Every installer renders its files into one throwaway DESTDIR, and each rendered file is
 # compared with the installed one: content, mode, owner. A file added to an installer is
-# therefore covered without touching this script. It also reports drop-ins nobody rendered
-# and timers that are not enabled. It only reads the system.
+# therefore covered without touching this script. It also reports directories that are missing,
+# replaced by a link or have another mode or owner, drop-ins nobody rendered and timers that
+# are not enabled. It only reads the system.
 #
 # Why it exists: a file edited directly on the box drifts from the repo and
 # nothing notices. Re-running the installer is the fix, not editing the installed copy.
@@ -34,6 +35,11 @@ say() { [ "$QUIET" -eq 1 ] || printf '%s\n' "$*"; }
 
 check() { # rendered file, installed path
   local want have why="" installed="$ROOT$2"
+  # Never opened: in the agent's home it can point at anything. A masked unit is a link too.
+  if [ -L "$installed" ]; then
+    bad "$2" "a link instead of a file"
+    return
+  fi
   if [ ! -f "$installed" ]; then
     bad "$2" missing
     return
@@ -50,6 +56,28 @@ check() { # rendered file, installed path
   case "$why" in content*) hint "$1" "$installed" "$2" ;; esac
 }
 
+check_dir() { # rendered directory, installed path
+  local want have installed="$ROOT$2"
+  if [ -L "$installed" ]; then
+    bad "$2" "a link instead of a directory"
+    return
+  fi
+  if [ ! -d "$installed" ]; then
+    bad "$2" "missing directory"
+    return
+  fi
+  want="$(stat -c '%a %U:%G' "$1")"
+  have="$(stat -c '%a %U:%G' "$installed")"
+  # Compared only where an installer decides the mode: the agent's directories and our drop-ins.
+  # The others (/etc, the home itself) are parents the render had to create to get there.
+  case "$2 $want" in
+    /home/*" root:root") return ;;
+    /home/*|*/hermes-*.d\ *) ;;
+    *) return ;;
+  esac
+  if [ "$want" = "$have" ]; then ok "$2"; else bad "$2" "$have instead of $want"; fi
+}
+
 hint() { # rendered file, installed file, installed path
   [ "$QUIET" -eq 0 ] || return 0
   case "$3" in
@@ -61,10 +89,15 @@ hint() { # rendered file, installed file, installed path
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-for installer in setup-backup install-alerts install-ops install-reminders install-finance; do
+for installer in bootstrap scripts/{setup-backup,install-{alerts,ops,reminders,finance,google}}; do
   # A partial render would hide files from the comparison, so it can never end in "no drift".
-  DESTDIR="$TMP" bash "$HERE/scripts/$installer.sh" >/dev/null || bad "$installer.sh" "cannot render"
+  DESTDIR="$TMP" bash "$HERE/$installer.sh" >/dev/null || bad "$installer.sh" "cannot render"
 done
+
+say "== directories =="
+while IFS= read -r -d '' dir; do
+  check_dir "$dir" "${dir#"$TMP"}"
+done < <(find "$TMP" -mindepth 1 -type d -print0 | sort -z)
 
 say "== files =="
 while IFS= read -r -d '' file; do
@@ -72,7 +105,8 @@ while IFS= read -r -d '' file; do
 done < <(find "$TMP" -type f -print0 | sort -z)
 
 say "== drop-ins =="
-for file in "$ROOT"/etc/systemd/system/hermes-*.{service,timer}.d/*.conf; do
+# /run and system.control hold what `systemctl edit --runtime` and `set-property` leave behind.
+for file in "$ROOT"/{etc,run}/systemd/system{,.control}/hermes-*.{service,timer}.d/*.conf; do
   [ -e "$file" ] || [ -L "$file" ] || continue
   [ -f "$TMP${file#"$ROOT"}" ] || bad "${file#"$ROOT"}" "unexpected drop-in"
 done
@@ -87,6 +121,6 @@ done
 if [ "$drift" -eq 0 ]; then
   echo "no drift"
 else
-  echo "drift detected — re-run the matching scripts/install-*.sh (or setup-backup.sh)" >&2
+  echo "drift detected — re-run the matching scripts/install-*.sh (or setup-backup.sh, bootstrap.sh)" >&2
 fi
 exit "$drift"

@@ -43,6 +43,17 @@ class Bootstrap(unittest.TestCase):
                          "[sshd]\nenabled = true\nbackend = systemd\nmaxretry = 5\nbantime = 1h\n"
                          "banaction = iptables-multiport\n")
 
+    def test_a_render_writes_what_a_real_run_leaves_and_nothing_else(self):
+        self.bootstrap()
+        rendered = Box(self)
+        done = rendered.render("bootstrap")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(rendered.calls(), [])
+        self.assertEqual({p: mode for p, (mode, _) in rendered.files().items()},
+                         {"/etc/sudoers.d/90-adminx": 0o440, "/etc/sysctl.d/99-swappiness.conf": 0o644,
+                          "/etc/fail2ban/jail.d/sshd.local": 0o644})
+        self.assertEqual({p: f for p, f in self.box.files().items() if p.startswith("/etc/")}, rendered.files())
+
     def test_packages_left_out_by_no_install_recommends(self):
         self.bootstrap()
         packages = self.box.calls("apt-get install")[0].split()

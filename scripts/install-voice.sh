@@ -12,6 +12,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$HERE/vars.env"
 AGENT_USER="${AGENT_USER:?}"
 AGENT_HOME="/home/$AGENT_USER"
+DESTDIR=""   # it installs nothing of ours, so there is nothing to render
+. "$HERE/scripts/install-agent-files.sh"
 # Neutral cwd: uv discovers pyproject.toml / uv.toml by walking up from the current directory, and
 # as the agent user it cannot read the admin's home (this cost us a "Permission denied: uv.toml").
 cd /
@@ -41,28 +43,27 @@ if [ -z "$PY" ]; then
 fi
 echo "using: $PY"
 # As the agent: these binaries are its own, so root must never run them.
-sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$PY" --version
+as_agent "$PY" --version
 
 log "Installing edge-tts into that interpreter"
 UV="$(newest "$AGENT_HOME"/.hermes/tools/uv-*/uv)"
 if [ -n "$UV" ]; then
-  sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$UV" pip install --python "$PY" edge-tts
+  as_agent "$UV" pip install --python "$PY" edge-tts
 else
-  sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$PY" -m pip install --user edge-tts
+  as_agent "$PY" -m pip install --user edge-tts
 fi
 
 log "Verify"
-sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$PY" -c "import edge_tts; print('edge_tts OK', edge_tts.__file__)"
+as_agent "$PY" -c "import edge_tts; print('edge_tts OK', edge_tts.__file__)"
 
 log "Smoke test (Italian, no network model needed)"
-TMP="$(mktemp -d)"
-chown "$AGENT_USER" "$TMP"   # the smoke test runs as the agent user; this dir is created by root
-trap 'rm -rf "$TMP"' EXIT
-sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$PY" -m edge_tts --voice it-IT-ElsaNeural \
+# The agent's own temp dir: root neither creates, writes nor deletes anything in it.
+TMP="$(as_agent mktemp -d)"
+trap 'as_agent rm -rf "$TMP"' EXIT
+as_agent "$PY" -m edge_tts --voice it-IT-ElsaNeural \
   --text "Ciao, il test vocale funziona." --write-media "$TMP/a.mp3" >/dev/null
-# Also as the agent: it owns $TMP, so root would follow a link planted at a.ogg.
-sudo -u "$AGENT_USER" ffmpeg -y -loglevel error -i "$TMP/a.mp3" -c:a libopus -b:a 48k "$TMP/a.ogg"
-echo "OK: $(ls -l "$TMP/a.ogg" | awk '{print $5}') bytes of Ogg/Opus"
+as_agent ffmpeg -y -loglevel error -i "$TMP/a.mp3" -c:a libopus -b:a 48k "$TMP/a.ogg"
+echo "OK: $(as_agent stat -c %s "$TMP/a.ogg") bytes of Ogg/Opus"
 
 cat <<EOF
 

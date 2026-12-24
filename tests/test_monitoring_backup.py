@@ -91,6 +91,24 @@ class BackupTest(unittest.TestCase):
                 self.assertEqual(con.execute("SELECT x FROM t").fetchall(), [(42,)])
             con.close()
 
+    def test_only_the_agent_opens_its_databases(self):
+        real = Path(shutil.which("sqlite3", path=self.box.env["PATH"]))
+        if real.is_relative_to(self.box.root):  # the stand-in, about to be replaced
+            real = real.rename(f"{real}-real")
+        self.box.stub("sqlite3", f'#!/bin/bash\necho "${{AS:-root}} $1" >> "$LOG/sqlite3"\nexec {real} "$@"\n')
+        self.box.stub("sudo", '#!/bin/bash\n[ "$1" = -u ] || exit 9\nexport AS="$2"\nshift 2\nexec "$@"\n')
+        run = self.box.run(self.generate())
+        self.assertEqual(run.returncode, 0, run.stderr)
+        opened = {tuple(line.split()) for line in self.box.log("sqlite3").splitlines()}
+        self.assertEqual(opened, {("hermes", str(self.box.hermes / "state.db")),
+                                  ("hermes", str(self.box.hermes / "finance/finance.db")),
+                                  ("root", str(self.dumps / ".new"))})  # the check of the received copy
+
+    def test_no_copy_is_left_in_the_agents_home(self):
+        self.box.write("home/hermes/.hermes/aaa.db", "not a database, " * 100)
+        self.box.run(self.generate())
+        self.assertEqual(list((self.box.root / "home/hermes").glob(".hermes-dump*")), [])
+
     def test_corrupt_database_does_not_cancel_the_night(self):
         self.box.write("home/hermes/.hermes/aaa.db", "not a database, " * 100)
         run = self.box.run(self.generate())
@@ -230,7 +248,10 @@ exit $rc
         make_db(self.dumps / "aaa.db.dump")
         self.box.write("home/hermes/.hermes/aaa.db", "not a database, " * 100)
         self.assertFailedOnce(self.box.run(self.generate()), "aaa.db")
-        self.assertTrue((self.dumps / "aaa.db.dump").exists())
+        with sqlite3.connect(self.dumps / "aaa.db.dump") as con:
+            self.assertEqual(con.execute("SELECT x FROM t").fetchall(), [(42,)])
+        con.close()
+        self.assertEqual(list(self.dumps.glob(".new*")), [])
 
     def test_nothing_is_removed_when_no_database_is_found(self):
         self.dumps.mkdir(parents=True)
