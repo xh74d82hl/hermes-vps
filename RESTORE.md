@@ -121,6 +121,15 @@ done
 sudo ls "$R/var/backups/hermes-dbs"     # a dump that is not in the list above needs its own line
 ```
 
+The agent's work folder, if this snapshot has one:
+
+```bash
+if sudo test -d "$R/home/<AGENT_USER>/jobs"; then
+  sudo rsync -a "$R/home/<AGENT_USER>/jobs/" /home/<AGENT_USER>/jobs/
+  sudo chown -R <AGENT_USER>:<AGENT_USER> /home/<AGENT_USER>/jobs
+fi
+```
+
 Copy back whatever else `BACKUP_EXTRA_PATHS` listed (it is under `$R` with its full path): a listed
 path that does not exist makes the nightly backup fail. Then start the gateway:
 
@@ -200,7 +209,8 @@ Put it back only with the gateway stopped, owned by the agent and `0600`, then d
 | Path | Contents |
 |---|---|
 | `/home/<AGENT_USER>/.hermes/` | config, `.env`, skills, memory, cron jobs, tokens |
-| `/var/backups/hermes-dbs/` | consistent `.db.dump` copies of every SQLite database, sessions included |
+| `/home/<AGENT_USER>/jobs/` | the agent's work folder, when it exists. `*.db` files in it are **not** saved: only the databases under `.hermes/` are dumped |
+| `/var/backups/hermes-dbs/` | consistent `.db.dump` copies of every SQLite database under `.hermes/`, sessions included |
 | `BACKUP_EXTRA_PATHS` from `vars.env` | whatever else you listed (e.g. `/opt/hermes-vps/vars.env`) |
 
 Not included: `hermes-agent/` (source, re-downloaded), `tools/` and `installs/` (runtimes),

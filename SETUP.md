@@ -445,6 +445,9 @@ The script writes `/usr/local/sbin/hermes-backup`, dumps live SQLite databases s
 installs a nightly timer at 03:30 with a random delay. The unit caps a run at `TimeoutStartSec=2h`:
 a unit that hangs on a dead network never fails, so it would never alert either.
 
+Every run saves the agent's `~/.hermes` and, when it exists, its `~/jobs` folder. A box without
+`~/jobs` is normal: no failure, no alert.
+
 Extra paths come from `BACKUP_EXTRA_PATHS` in `vars.env` and are **expanded into the
 generated script** at that moment, so editing `vars.env` alone changes nothing: re-run
 `scripts/setup-backup.sh`. The per-box `vars.env` sits outside `~/.hermes`; list it in

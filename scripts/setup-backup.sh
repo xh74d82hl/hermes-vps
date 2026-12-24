@@ -52,9 +52,14 @@ for db in "\${dbs[@]}"; do
   if sqlite3 "\$db" ".timeout 30000" ".backup '\$out'"; then chmod 600 "\$out"
   else failed+=("database \${db#\$SRC/}"); fi
 done
+# The agent's work folder is optional: unlike a listed path, its absence is not a failure.
+JOBS="/home/$AGENT_USER/jobs"
 extra=()
+[ ! -e "\$JOBS" ] || extra+=("\$JOBS")
 for d in ${BACKUP_EXTRA_PATHS:-}; do
-  if [ -e "\$d" ]; then extra+=("\$d"); else failed+=("missing extra path \$d"); fi
+  if [ ! -e "\$d" ]; then failed+=("missing extra path \$d")
+  # Listed as well, in any spelling: do not hand restic the same path twice.
+  elif [ "\$(realpath -s -- "\$d")" != "\$JOBS" ]; then extra+=("\$d"); fi
 done
 if restic backup \${RESTIC_EXTRA_ARGS:-} --tag hermes \\
   --exclude "\$SRC/hermes-agent" --exclude "\$SRC/tools" --exclude "\$SRC/installs" \\

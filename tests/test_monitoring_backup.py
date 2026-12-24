@@ -88,6 +88,37 @@ class BackupTest(unittest.TestCase):
         self.assertNotIn("/gone", self.box.log("restic"))
         self.assertFailedOnce(run, f"{self.box.root}/gone")
 
+    def test_jobs_folder_is_saved_as_soon_as_it_exists(self):
+        script = self.generate()
+        jobs = self.box.root / "home/hermes/jobs"
+        for exists in (False, True):  # same rendered script: the choice is made at run time
+            with self.subTest(exists=exists):
+                for log in ("curl", "restic"):
+                    (self.box.root / "log" / log).unlink(missing_ok=True)
+                if exists:
+                    self.box.write("home/hermes/jobs/notes.md", "x")
+                run = self.box.run(script)
+                self.assertEqual((run.returncode, run.stderr), (0, ""))
+                self.assertEqual(self.pings(), ["/start", ""])
+                self.assertEqual(self.box.log("restic").split().count(str(jobs)), int(exists))
+
+    def test_jobs_folder_listed_as_extra_path_too(self):
+        jobs = self.box.write("home/hermes/jobs/notes.md", "x").parent
+        other = self.box.write("srv-data/x", "x").parent
+        for spelling in (f"{jobs}", f"{jobs}/", f"{jobs.parent}//jobs", f"{jobs.parent}/./jobs"):
+            with self.subTest(spelling=spelling):
+                for log in ("curl", "restic"):
+                    (self.box.root / "log" / log).unlink(missing_ok=True)
+                run = self.box.run(self.generate(f"{spelling} {other}"))
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(self.pings(), ["/start", ""])
+                self.assertEqual(self.box.log("restic").split()[-3:],
+                                 [str(self.dumps), str(jobs), str(other)])
+
+    def test_jobs_folder_listed_but_missing_is_reported(self):
+        jobs = f"{self.box.root}/home/hermes/jobs"
+        self.assertFailedOnce(self.box.run(self.generate(jobs)), jobs)
+
     def test_restic_failure_is_reported_once(self):
         run = self.box.run(self.generate(), RESTIC_RC="3")
         self.assertFailedOnce(run, "restic")
