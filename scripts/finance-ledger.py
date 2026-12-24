@@ -1620,16 +1620,23 @@ def known(conn: sqlite3.Connection, out: Path | None = None) -> list[dict]:
 
 def rekey(conn: sqlite3.Connection) -> int:
     """Recompute merchant keys after a change to the normaliser."""
-    rows = conn.execute("SELECT id, merchant_raw, merchant_key FROM txn").fetchall()
     changed = 0
-    for r in rows:
-        key = merchant_key(r["merchant_raw"])
-        if key != r["merchant_key"]:
-            conn.execute("UPDATE txn SET merchant_key=? WHERE id=?", (key, r["id"]))
-            changed += 1
-        conn.execute("INSERT OR IGNORE INTO merchant (key, name) VALUES (?,?)",
-                     (key, r["merchant_raw"]))
-    conn.execute("DELETE FROM merchant WHERE key NOT IN (SELECT DISTINCT merchant_key FROM txn)")
+    for table in ("fact_stmt", "fact_feed"):      # txn is a view, and it hides the duplicates
+        for r in conn.execute(f"SELECT id, merchant_raw, merchant_key FROM {table}").fetchall():
+            key = merchant_key(r["merchant_raw"])
+            if key != r["merchant_key"]:
+                conn.execute(f"UPDATE {table} SET merchant_key=? WHERE id=?", (key, r["id"]))
+                # the category someone chose follows the merchant to its new key
+                conn.execute(
+                    "INSERT OR IGNORE INTO merchant (key, name, category, confidence, resolved_by,"
+                    " resolved_at, asked_at, ateco, source) SELECT ?, name, category, confidence,"
+                    " resolved_by, resolved_at, asked_at, ateco, source FROM merchant WHERE key=?",
+                    (key, r["merchant_key"]))
+                changed += 1
+            conn.execute("INSERT OR IGNORE INTO merchant (key, name) VALUES (?,?)",
+                         (key, r["merchant_raw"]))
+    conn.execute("DELETE FROM merchant WHERE key NOT IN (SELECT merchant_key FROM fact_stmt"
+                 " UNION SELECT merchant_key FROM fact_feed)")
     conn.commit()
     return changed
 

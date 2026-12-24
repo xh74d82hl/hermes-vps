@@ -697,5 +697,25 @@ class IngestTest(LedgerCase):
         self.assertIn("estratto: NON quadra", self.ok("check"))
 
 
+class RekeyTest(LedgerCase):
+    def test_keys_are_recomputed_on_both_sources(self):
+        self.new_db()
+        self.stmt_row("a", "conto", "2030-01-05", -10.0, "Emporio Prova", merchant="Shopping")
+        self.stmt_row("d", "conto", "2030-01-06", -11.0, "Doppio Prova", bucket="duplicate")
+        self.feed_row("a", "conto", "2030-01-05", -10.0, "Emporio Prova")     # hidden twin
+        self.feed_row("b", "conto", "2030-03-05", -12.0, "Libri Prova")
+        rows = self.dump("fact_stmt", "fact_feed")
+        # keys as an older normaliser left them, the category attached to the old one
+        for table in ("fact_stmt", "fact_feed"):
+            self.sql(f"UPDATE {table} SET merchant_key='x ' || merchant_key")
+        self.sql("UPDATE merchant SET key='x ' || key")
+        self.assertIn("rekey: 4 righe", self.ok("rekey"))
+        self.assertEqual(self.dump("fact_stmt", "fact_feed"), rows)
+        self.assertEqual(self.sql("SELECT key, category FROM merchant ORDER BY key"),
+                         [("doppio prova", "Da classificare"), ("emporio prova", "Shopping"),
+                          ("libri prova", "Da classificare")])
+        self.assertIn("rekey: 0 righe", self.ok("rekey"))
+
+
 if __name__ == "__main__":
     unittest.main()
