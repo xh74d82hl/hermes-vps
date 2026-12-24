@@ -91,7 +91,8 @@ for d in ${BACKUP_EXTRA_PATHS:-}; do
   # Listed as well, in any spelling: do not hand restic the same path twice.
   elif [ "\$(realpath -s -- "\$d")" != "\$JOBS" ]; then extra+=("\$d"); fi
 done
-if restic backup \${RESTIC_EXTRA_ARGS:-} --tag hermes \\
+# The monthly check locks the repository: wait for it instead of losing the night.
+if restic backup --retry-lock 30m \${RESTIC_EXTRA_ARGS:-} --tag hermes \\
   --exclude "\$SRC/hermes-agent" --exclude "\$SRC/tools" --exclude "\$SRC/installs" \\
   --exclude "\$SRC/logs" --exclude "\$SRC/cache" --exclude "\$SRC/image_cache" \\
   --exclude "\$SRC/audio_cache" \\
