@@ -120,6 +120,21 @@ def _rfc3339_due(day):
     return day + "T00:00:00.000Z"
 '''
 
+# Stands in for the gateway's python: `-c` is the import probe, `-m edge_tts` the synthesis.
+FAKE_PYTHON = '''#!/bin/bash
+echo "@NAME@ $*" >> "@BASE@/voice.calls"
+if [ "$1" = -c ]; then exit @PROBE@; fi
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --file) cp "$2" "@BASE@/spoken"; stat -c %a "$2" > "@BASE@/text-mode" ;;
+    --write-media) echo mp3 > "$2" ;;
+  esac
+  shift
+done
+[ ! -e "@BASE@/TTS_FAIL" ]
+'''
+FAKE_FFMPEG = '#!/bin/bash\nfor last; do :; done\necho ogg > "$last"\n'
+
 # The table exactly as the previous version created it: the live database is this one.
 OLD_SCHEMA = """
 CREATE TABLE IF NOT EXISTS reminders (
@@ -312,6 +327,61 @@ class Fire(Sandbox):
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(proc.stdout.splitlines()[1:], ["(audio non disponibile)"])
         self.assertIn("edge-tts", proc.stderr)
+
+
+class Voice(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.scratch = self.base / "scratch"
+        self.scratch.mkdir()
+        self.env["TMPDIR"] = str(self.scratch)
+        self.executable(self.base / "bin" / "ffmpeg", FAKE_FFMPEG)
+        # The path is fixed in /tmp, where Hermes reads it: an id of our own keeps runs apart.
+        self.rid = f"r-test-{os.getpid()}"
+        self.ogg = Path(f"/tmp/hermes-remind-{self.rid}.ogg")
+        self.addCleanup(self.ogg.unlink, missing_ok=True)
+        self.add(self.rid, "chiamare il dentista", local(), voice=1)
+
+    def executable(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.replace("@BASE@", str(self.base)))
+        path.chmod(0o755)
+
+    def interpreter(self, version, probe="0"):
+        self.executable(self.home / "tools" / f"python-{version}" / "bin" / "python3",
+                        FAKE_PYTHON.replace("@NAME@", version).replace("@PROBE@", probe))
+
+    def test_text_and_audio_stay_private(self):
+        self.interpreter("3.14.9+1")
+        self.ogg.write_text("the previous ring, made by the old version")
+        self.ogg.chmod(0o664)
+        out = self.ok("fire", self.rid).splitlines()
+        self.assertEqual(out[1:], [f"MEDIA:{self.ogg}"])
+        self.assertEqual(self.ogg.read_text(), "ogg\n")
+        self.assertEqual(self.ogg.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.base / "spoken").read_text(), "chiamare il dentista")
+        self.assertEqual((self.base / "text-mode").read_text().strip(), "600")
+        self.assertNotIn("dentista", (self.base / "voice.calls").read_text())  # argv is world-readable
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_newest_interpreter_that_works_wins(self):
+        self.interpreter("3.14.9+1")
+        self.interpreter("3.14.10+1")
+        self.interpreter("3.15.0+1", probe="1")
+        self.interpreter("3.16.0+1")
+        (self.home / "tools" / "python-3.16.0+1" / "bin" / "python3").chmod(0o644)  # half an update
+        self.assertIn("MEDIA:", self.ok("fire", self.rid))
+        self.assertTrue((self.base / "voice.calls").read_text().splitlines()[-1].startswith("3.14.10+1 -m edge_tts"))
+
+    def test_failed_synthesis_keeps_the_text_and_cleans_up(self):
+        self.interpreter("3.14.9+1")
+        (self.base / "TTS_FAIL").touch()
+        proc = self.run_cli("fire", self.rid)
+        self.assertEqual(proc.returncode, 0)
+        self.assertRegex(proc.stdout, r"— chiamare il dentista\n\(audio non disponibile\)\n$")
+        self.assertNotIn("dentista", proc.stderr)
+        self.assertFalse(self.ogg.exists())
+        self.assertEqual(list(self.scratch.iterdir()), [])
 
 
 class New(Sandbox):

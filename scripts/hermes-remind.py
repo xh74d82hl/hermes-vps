@@ -38,6 +38,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -445,11 +446,16 @@ def drop_wrapper(rid: str) -> None:
 
 
 def tts_python() -> str:
-    candidates = sorted((HERMES_HOME / "tools").glob("python-*/bin/python3"), reverse=True)
+    """Newest first, and only one that has the package: an update can leave it behind."""
+    candidates = sorted((HERMES_HOME / "tools").glob("python-*/bin/python3"), reverse=True,
+                        key=lambda p: [int(n) for n in re.findall(r"\d+", p.parents[1].name)])
     for cand in candidates:
-        probe = subprocess.run(
-            [str(cand), "-c", "import edge_tts"], capture_output=True
-        )
+        try:
+            probe = subprocess.run(
+                [str(cand), "-c", "import edge_tts"], capture_output=True
+            )
+        except OSError:
+            continue  # half an update: there, but it does not start
         if probe.returncode == 0:
             return str(cand)
     raise RuntimeError("edge-tts non trovato (esegui scripts/install-voice.sh)")
@@ -457,19 +463,23 @@ def tts_python() -> str:
 
 def synth_voice(rid: str, text: str) -> str:
     py = tts_python()
-    mp3 = Path("/tmp") / f"hermes-remind-{rid}.mp3"
-    ogg = Path("/tmp") / f"hermes-remind-{rid}.ogg"
-    subprocess.run(
-        [py, "-m", "edge_tts", "--voice", DEFAULT_VOICE, "--text", text,
-         "--write-media", str(mp3)],
-        check=True, capture_output=True,
-    )
-    subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp3),
-         "-c:a", "libopus", "-b:a", "48k", str(ogg)],
-        check=True, capture_output=True,
-    )
-    mp3.unlink(missing_ok=True)
+    ogg = Path("/tmp") / f"hermes-remind-{rid}.ogg"  # Hermes reads it from here
+    os.umask(0o077)  # text and audio are personal: nobody else on the box may read them
+    ogg.unlink(missing_ok=True)  # a snoozed reminder rings again, and ffmpeg keeps an old mode
+    with tempfile.TemporaryDirectory(prefix="hermes-remind-") as work:
+        said, mp3 = Path(work) / "text.txt", Path(work) / "voice.mp3"
+        said.write_text(text, encoding="utf-8")
+        # --file, not --text: a process argument is visible to every user on the box.
+        subprocess.run(
+            [py, "-m", "edge_tts", "--voice", DEFAULT_VOICE, "--file", str(said),
+             "--write-media", str(mp3)],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp3),
+             "-c:a", "libopus", "-b:a", "48k", str(ogg)],
+            check=True, capture_output=True,
+        )
     return str(ogg)
 
 
