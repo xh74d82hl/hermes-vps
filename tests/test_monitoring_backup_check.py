@@ -2,13 +2,12 @@
 
 import unittest
 
+from monitoring import sandbox
 from monitoring.sandbox import Sandbox
 
 SECRETS = {"RESTIC_PASSWORD": "correct horse battery", "AWS_ACCESS_KEY_ID": "0035deadbeef0000001",
            "AWS_SECRET_ACCESS_KEY": "K003/abc+def*[x]?", "HEARTBEAT_URL": "https://heartbeat.invalid/uuid"}
-RESTIC = """#!/bin/bash
-printf '%s\\n' "$*" >> "$LOG/restic"
-printf '%s\\n' "$HOME" "$RESTIC_PASSWORD" "$AWS_SECRET_ACCESS_KEY" > "$LOG/environment"
+RESTIC = sandbox.RESTIC + """printf '%s\\n' "$HOME" "$RESTIC_PASSWORD" "$AWS_SECRET_ACCESS_KEY" > "$LOG/environment"
 [ -z "${NOISE:-}" ] || seq -f 'pack %g ok' "$NOISE"
 echo "using temporary cache"
 [ "${RESTIC_RC:-0}" = 0 ] || printf '%s\\n' "$SAYS" >&2
@@ -46,8 +45,12 @@ class BackupCheckTest(unittest.TestCase):
 
     def test_clears_dead_locks_first_and_never_one_in_use(self):
         # Without options `unlock` removes only stale locks; --remove-all would take a live one too.
-        self.box.run(self.script)
-        self.assertEqual(self.box.log("restic").splitlines()[0], "unlock")
+        (self.box.root / "dead-lock").touch()
+        run = self.box.run(self.script)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        calls = self.box.log("restic").splitlines()
+        self.assertEqual([call.split()[0] for call in calls], ["unlock", "check"])
+        self.assertNotIn("--remove-all", " ".join(calls))
 
     def test_restic_gets_the_credentials_and_roots_home(self):
         self.box.run(self.script)

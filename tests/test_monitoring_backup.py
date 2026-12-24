@@ -9,12 +9,11 @@ import time
 import unittest
 from pathlib import Path
 
+from monitoring import sandbox
 from monitoring.sandbox import Sandbox
 
 HEARTBEAT = "https://heartbeat.invalid/x"
-RESTIC = """#!/bin/bash
-printf '%s\\n' "$*" >> "$LOG/restic"
-[ -z "${RESTIC_SLEEP:-}" ] || sleep "$RESTIC_SLEEP"
+RESTIC = sandbox.RESTIC + """[ -z "${RESTIC_SLEEP:-}" ] || sleep "$RESTIC_SLEEP"
 exit "${RESTIC_RC:-0}"
 """
 
@@ -278,7 +277,7 @@ exit $rc
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 start_new_session=True)
         for _ in range(100):
-            if self.box.log("restic"):
+            if "backup " in self.box.log("restic"):
                 break
             time.sleep(0.05)
         os.killpg(proc.pid, signal.SIGTERM)  # systemd signals the whole cgroup
