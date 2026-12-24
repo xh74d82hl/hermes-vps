@@ -41,13 +41,16 @@ systemctl enable --now hermes-bank-sync.timer
 systemctl list-timers hermes-bank-sync.timer --no-pager | sed -n '2p'
 
 log "Monthly insights shim (cron --no-agent, zero tokens)"
-cat > "$AGENT_HOME/.hermes/scripts/finance-insights.sh" <<'EOF'
+# Rendered elsewhere first: the agent owns that directory, and a redirect run by root would
+# follow a symlink planted there.
+SHIM="$(mktemp)"; trap 'rm -f "$SHIM"' EXIT
+cat > "$SHIM" <<'EOF'
 #!/bin/sh
 # stdout is delivered verbatim by the cron job: no model involved
 exec /usr/local/bin/finance-ledger insights
 EOF
-chown "$AGENT_USER:$AGENT_USER" "$AGENT_HOME/.hermes/scripts/finance-insights.sh"
-chmod 755 "$AGENT_HOME/.hermes/scripts/finance-insights.sh"
+install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
+  "$SHIM" "$AGENT_HOME/.hermes/scripts/finance-insights.sh"
 echo "$AGENT_HOME/.hermes/scripts/finance-insights.sh"
 
 log "Data dir"
