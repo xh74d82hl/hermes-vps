@@ -1956,7 +1956,8 @@ def main() -> None:
 
     rep = sub.add_parser("report", help="rebuild the dashboard")
     rep.add_argument("--db", type=Path, default=DEFAULT_DB)
-    rep.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    rep.add_argument("--out", type=Path, default=None,
+                     help="default: dashboard.html, con --month dashboard-YYYY-MM.html")
     rep.add_argument("--month", default="", help="YYYY-MM, solo quel mese")
 
     ls = sub.add_parser("list", help="statements and reconcile status")
@@ -2092,7 +2093,12 @@ def main() -> None:
         results.append(report(conn, a.out))
         print(json.dumps(results, indent=2, ensure_ascii=False))
     elif a.cmd == "report":
-        print(json.dumps(report(conn, a.out, a.month), indent=2, ensure_ascii=False))
+        if a.month and not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", a.month):
+            raise SystemExit(f"mese non valido: {a.month} (serve YYYY-MM)")
+        # one month must not replace the complete page
+        out = a.out or (DEFAULT_OUT.with_name(f"dashboard-{a.month}.html") if a.month
+                        else DEFAULT_OUT)
+        print(json.dumps(report(conn, out, a.month), indent=2, ensure_ascii=False))
     elif a.cmd == "list":
         print(json.dumps(summary(conn)["statements"], indent=2, ensure_ascii=False))
     elif a.cmd == "pending":

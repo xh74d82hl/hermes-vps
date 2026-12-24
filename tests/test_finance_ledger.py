@@ -545,5 +545,28 @@ class ReportTest(LedgerCase):
         self.ok("report")
         self.assertEqual(self.average(), ("2,00", 10))
 
+    def test_a_month_goes_to_its_own_file(self):
+        self.stmt_row("a", "conto", "2030-01-02", -20.0)
+        self.stmt_row("b", "conto", "2030-02-02", -20.0)
+        self.ok("report")
+        whole = self.page()
+        out = json.loads(self.ok("report", "--month", "2030-01"))
+        self.assertEqual(out["dashboard"], str(self.dir / "dashboard-2030-01.html"))
+        self.assertEqual(self.page(), whole)
+        self.assertIn("gennaio 2030", self.page("dashboard-2030-01.html"))
+
+    def test_out_still_decides_the_file(self):
+        self.stmt_row("a", "conto", "2030-01-02", -20.0)
+        target = self.home / "altrove.html"
+        self.ok("report", "--month", "2030-01", "--out", target)
+        self.assertIn("gennaio 2030", target.read_text(encoding="utf-8"))
+        self.assertFalse((self.dir / "dashboard-2030-01.html").exists())
+
+    def test_a_month_that_is_not_a_month_is_refused(self):
+        for month in ("gennaio", "2030-13", "../2030-01"):
+            with self.subTest(month):
+                self.assertEqual(self.cli("report", "--month", month)[0], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
