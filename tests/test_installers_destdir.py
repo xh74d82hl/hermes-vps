@@ -40,6 +40,7 @@ EXPECTED = {
         f"{GOOGLE}/references/gmail-search-syntax.md": 0o644,
         f"{GOOGLE}/references/oauth-publishing.md": 0o644,
         f"{GOOGLE}/scripts/_hermes_home.py": 0o644,
+        f"{GOOGLE}/scripts/_secure_storage.py": 0o644,
         f"{GOOGLE}/scripts/google_api.py": 0o644,
         f"{GOOGLE}/scripts/gws_bridge.py": 0o755,
         f"{GOOGLE}/scripts/setup.py": 0o644,
