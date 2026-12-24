@@ -70,6 +70,12 @@ BOX_AS=agent exec "$@"
 }
 
 
+def real(tool):
+    """The GNU tool, as on the Debian box. Ubuntu keeps it as gnu<tool>: its default `install -T` is
+    another program, and refuses to replace a link to a directory."""
+    return shutil.which(f"gnu{tool}") or shutil.which(tool)
+
+
 class Box:
     def __init__(self, test):
         if os.geteuid() == 0:  # file permissions are the last line of the sandbox
@@ -89,10 +95,10 @@ class Box:
         (self.dir / "backup-credentials").touch()
         self.rewrite("scripts/setup-backup.sh", {"/etc/hermes-backup.env": f"{self.dir}/backup-credentials"})
         for tool in TOOLS:
-            (self.bin / tool).symlink_to(shutil.which(tool))
+            (self.bin / tool).symlink_to(real(tool))
         for name, body in {**{s: LOG for s in SILENT}, **STUBS}.items():
-            for real in ("install", "stat"):
-                body = body.replace(f"@{real.upper()}@", shutil.which(real))
+            for tool in ("install", "stat"):
+                body = body.replace(f"@{tool.upper()}@", real(tool))
             self.script(self.bin / name, body.replace("@AGENT@", AGENT))
 
     @staticmethod
