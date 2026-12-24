@@ -15,5 +15,7 @@ TimeoutStartSec=1h
 StateDirectory=hermes-backup-check
 StateDirectoryMode=0700
 ExecStart=/usr/local/sbin/hermes-backup-check
+# For doctor.sh: systemd forgets a failure at the next reboot. "+" = as root, whoever runs the job.
+ExecStopPost=+/bin/sh -c 'mkdir -pm 700 /var/lib/hermes-last-run && echo "$$SERVICE_RESULT $$(date +%%s)" > /var/lib/hermes-last-run/%N'
 Nice=10
 IOSchedulingClass=idle

@@ -18,6 +18,20 @@ head_() { printf '\n%s\n' "$*"; }
 job() { # name of a timer and its service, installer
   systemctl is-enabled "$1.timer" >/dev/null 2>&1 \
     && ok "$1.timer enabled" || warn "$1.timer not enabled (run scripts/$2)"
+  last_run "$1"
+}
+last_run() { # name of a service. Two sources: systemd forgets at a reboot, and a full disk keeps no file
+  local file="/var/lib/hermes-last-run/$1" result="" days=""
+  if [ -e "$file" ]; then   # written by its ExecStopPost; none before the first run
+    result="$(awk 'NR == 1 { print $1 }' "$file")"
+    days="$(days_since "$file" 2)" || result=""
+    case "$result" in
+      success) ;;
+      resources|protocol|timeout|exit-code|signal|core-dump|watchdog|start-limit-hit|oom-kill|exec-condition)
+        bad "last $1 run failed ($result, $days day(s) ago)"; return ;;
+      *) warn "cannot tell how the last $1 run ended ($file)" ;;
+    esac
+  fi
   systemctl is-failed --quiet "$1.service" 2>/dev/null && bad "last $1 run failed"
 }
 days_since() { # file, field with a past time in seconds: whole days since then; fails when there is none
@@ -128,6 +142,11 @@ DAYS="$(days_since "$WATCH/outage" 2)" && [ "$DAYS" -ge 1 ] \
   && warn "gateway stopped or cut off from Telegram for $DAYS day(s)"
 DAYS="$(days_since "$WATCH/unreadable" 1)" && [ "$DAYS" -ge 1 ] \
   && warn "gateway_state.json unreadable for $DAYS day(s): the gateway watch cannot see Telegram"
+
+head_ "Other scheduled jobs"
+job hermes-guard install-ops.sh
+job hermes-health install-ops.sh
+last_run hermes-bank-sync   # optional, so no word about its timer
 
 head_ "Failure alerts"
 UNSENT="$(systemctl list-units --all --plain --no-legend 'hermes-alert@*' 2>/dev/null \
@@ -241,7 +260,7 @@ case "$TIMERS" in *hermes-backup.timer*)  # with .timer: hermes-backup-check is 
   grep -q '^HEARTBEAT_URL=.' /etc/hermes-backup.env 2>/dev/null \
     && ok "external heartbeat configured" \
     || warn "no HEARTBEAT_URL (a dead VPS cannot alert you — see SETUP.md 8)"
-  systemctl is-failed --quiet hermes-backup.service 2>/dev/null && bad "last backup run failed"
+  last_run hermes-backup
   # A timer can be healthy while every upload fails: require a recent, readable snapshot.
   if [ -f /etc/hermes-backup.env ] && command -v restic >/dev/null 2>&1; then
     AGE_H="$(
@@ -269,6 +288,7 @@ print(int((datetime.datetime.now(datetime.timezone.utc) - t).total_seconds() // 
     warn "whole repository never verified (run: systemctl start hermes-backup-check.service)"
   elif [ "$DAYS" -ge 35 ]; then warn "whole repository last verified $DAYS day(s) ago (expected every month)"
   else ok "whole repository verified $DAYS day(s) ago"; fi
+  job hermes-drill install-ops.sh
 ;;
   *) warn "no backup timer (run scripts/setup-backup.sh)" ;;
 esac

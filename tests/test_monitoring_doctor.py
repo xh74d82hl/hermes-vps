@@ -273,6 +273,58 @@ esac
         (self.box.root / "dead-lock").touch()
         self.assertIn("  OK    latest snapshot 0h old", self.doctor())
 
+    # --- systemd forgets a failure at every reboot: the units write it down themselves
+
+    def job_ends(self, job, result):
+        """Run the ExecStopPost of a unit the way systemd does."""
+        unit = (REPO / f"systemd/{job}.service").read_text(encoding="utf-8")
+        shell = re.search(r"(?m)^ExecStopPost=\+/bin/sh -c '(.*)'$", unit).group(1)
+        shell = shell.replace("$$", "$").replace("%N", job).replace("%%", "%")
+        done = self.box.run("-c", self.box.rewrite(shell), SERVICE_RESULT=result)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return self.box.root / "var/lib/hermes-last-run" / job
+
+    def test_a_failure_before_the_reboot(self):
+        for job in ("hermes-backup", "hermes-backup-check", "hermes-guard", "hermes-health", "hermes-drill",
+                    "hermes-bank-sync"):
+            with self.subTest(job):
+                for result in ("exit-code", "timeout", "signal", "oom-kill"):
+                    record = self.job_ends(job, result)
+                    self.assertOneFail(f"last {job} run failed ({result}, 0 day(s) ago)")
+                self.assertOneFail(f"last {job} run failed", FAILED=f"{job}.service")  # said once
+                self.job_ends(job, "success")
+                self.assertEqual(self.fails(), [])
+                # the disk was full, so the failure could not be written: systemd still knows
+                self.assertOneFail(f"last {job} run failed", FAILED=f"{job}.service")
+                record.unlink()
+        self.assertEqual(record.parent.stat().st_mode & 0o777, 0o700)
+
+    def test_no_result_yet_is_neither_a_failure_nor_a_warning(self):
+        self.job_ends("hermes-guard", "success")
+        with_one = self.doctor()
+        shutil.rmtree(self.box.root / "var/lib/hermes-last-run")
+        self.assertEqual(self.doctor(), with_one)
+
+    def test_only_the_words_of_systemd_are_believed(self):
+        record = self.job_ends("hermes-bank-sync", "success")
+        for text in ("", "\n", "all good 1\n", "success\n", f"$(id) {int(time.time())}\n", "exit-code soon\n"):
+            with self.subTest(text):
+                record.write_text(text)
+                out = self.doctor()
+                self.assertIn("  WARN  cannot tell how the last hermes-bank-sync run ended", out)
+                self.assertNotIn("$(id)", out)
+
+    def test_every_job_has_its_timer_checked(self):
+        for job in ("hermes-guard", "hermes-health", "hermes-drill"):
+            with self.subTest(job):
+                self.assertIn(f"  OK    {job}.timer enabled", self.doctor())
+                self.assertIn(f"  WARN  {job}.timer not enabled (run scripts/install-ops.sh)",
+                              self.doctor(DISABLED=f"{job}.timer"))
+        # The bank is optional, and so are backups: nothing to run is nothing to say.
+        self.assertNotIn("bank-sync", self.doctor(DISABLED="hermes-bank-sync.timer"))
+        self.job_ends("hermes-drill", "exit-code")
+        self.assertNotIn("hermes-drill", self.doctor(TIMERS=""))
+
     def test_backup_check(self):
         self.assertIn("  OK    hermes-backup-check.timer enabled", self.doctor())
         out = self.doctor(DISABLED="hermes-backup-check.timer")

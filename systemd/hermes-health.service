@@ -7,4 +7,6 @@ Type=oneshot
 # oneshot has no start timeout by default: a hang would never fail, so never alert.
 TimeoutStartSec=10m
 ExecStart=/usr/local/sbin/hermes-health-digest
+# For doctor.sh: systemd forgets a failure at the next reboot. "+" = as root, whoever runs the job.
+ExecStopPost=+/bin/sh -c 'mkdir -pm 700 /var/lib/hermes-last-run && echo "$$SERVICE_RESULT $$(date +%%s)" > /var/lib/hermes-last-run/%N'
 Nice=10

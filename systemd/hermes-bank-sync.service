@@ -11,4 +11,6 @@ TimeoutStartSec=10m
 User=hermes
 Environment=HOME=/home/hermes
 ExecStart=/usr/local/bin/finance-ledger bank-sync --days 21
+# For doctor.sh: systemd forgets a failure at the next reboot. "+" = as root, whoever runs the job.
+ExecStopPost=+/bin/sh -c 'mkdir -pm 700 /var/lib/hermes-last-run && echo "$$SERVICE_RESULT $$(date +%%s)" > /var/lib/hermes-last-run/%N'
 Nice=10
