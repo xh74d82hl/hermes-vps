@@ -327,6 +327,18 @@ class New(Sandbox):
         self.addCleanup(conn.close)
         self.assertEqual(conn.execute("PRAGMA busy_timeout").fetchone()[0], 30000)
 
+    def test_dead_google_login_never_blocks_the_reminder(self):
+        for n, flag in enumerate(("GOOGLE_FAIL", "GOOGLE_EXIT")):  # google_api.py may sys.exit()
+            with self.subTest(flag):
+                self.flag(flag)
+                out = self.ok("new", "--text", "delta", "--at", "in 1h", "--id", f"r-aaa{n}")
+                self.assertEqual(out.splitlines()[1:], [
+                    "Attenzione: copia Google Calendar non creata (login Google scaduto). "
+                    "Il promemoria suona comunque su Telegram."])
+                self.assertEqual(self.row(f"r-aaa{n}")["status"], "pending")
+                self.unflag(flag)
+        self.assertEqual(len(self.jobs()), 2)
+
     def test_date_only_asks_for_the_hour(self):
         for mirror in ("calendar", "none"):
             proc = self.run_cli("new", "--text", "delta", "--at", "2099-01-10", "--mirror", mirror)
@@ -446,6 +458,127 @@ class Resolve(Sandbox):
             self.assertNotRegex(proc.stderr, ID)
             self.assertRegex(proc.stderr, r"\d\d:\d\d — chiamare il dentista")
             self.assertRegex(proc.stderr, r"\d\d:\d\d — pagare il dentista")
+
+
+class GoogleCopies(Sandbox):
+    def new(self, mirror, at="in 2h"):
+        self.ok("new", "--text", "delta", "--at", at, "--mirror", mirror, "--id", "r-aaaa")
+        (self.base / "google.log").unlink(missing_ok=True)
+
+    def reset(self):
+        self.sql("DELETE FROM reminders")
+        (self.home / "cron" / "jobs.json").write_text('{"jobs": []}')
+
+    def test_snooze_moves_the_event(self):
+        self.new("calendar")
+        self.ok("snooze", "delta", "1d")
+        at = datetime.fromisoformat(self.row("r-aaaa")["at"])
+        [(path, kwargs)] = self.google()
+        self.assertEqual((path, kwargs["eventId"]), ("events.patch", "events-1"))
+        self.assertEqual(kwargs["body"], {
+            "start": {"dateTime": at.isoformat()},
+            "end": {"dateTime": (at + timedelta(minutes=15)).isoformat()}})
+
+    def test_snooze_moves_the_task(self):
+        self.new("task")
+        self.ok("snooze", "delta", "3d")
+        at = datetime.fromisoformat(self.row("r-aaaa")["at"])
+        [(path, kwargs)] = self.google()
+        self.assertEqual((path, kwargs["task"]), ("tasks.patch", "tasks-1"))
+        self.assertEqual(kwargs["body"], {"due": f"{at:%Y-%m-%d}T00:00:00.000Z"})
+
+    def test_snooze_survives_google(self):
+        for mirror, label in (("calendar", "Google Calendar"), ("task", "Google Tasks")):
+            for flag in ("GOOGLE_FAIL", "GOOGLE_EXIT"):
+                with self.subTest(mirror=mirror, flag=flag):
+                    self.new(mirror)
+                    self.flag(flag)
+                    lines = self.ok("snooze", "delta", "1d").splitlines()
+                    self.unflag(flag)
+                    self.assertTrue(lines[0].startswith("posticipato a "))
+                    self.assertEqual(lines[1:], [
+                        f"Attenzione: copia {label} non spostata (login Google scaduto). "
+                        "Il promemoria suona comunque su Telegram."])
+                    self.assertEqual(self.row("r-aaaa")["status"], "pending")
+                    self.reset()
+
+    def test_failed_snooze_does_not_promise_a_ring(self):
+        self.new("calendar")
+        self.flag("FAIL_CREATE")
+        self.flag("GOOGLE_FAIL")
+        self.assertNotIn("suona comunque", self.run_cli("snooze", "delta", "1d").stdout)
+
+    def test_rm_deletes_both_kinds(self):
+        for mirror, call in (("calendar", "events.delete"), ("task", "tasks.delete")):
+            self.new(mirror)
+            self.assertEqual(self.ok("rm", "delta"), "annullato: delta\n")
+            self.assertEqual([c[0] for c in self.google()], [call])
+            self.reset()
+
+    def test_done_deletes_only_a_future_event(self):
+        self.new("calendar")
+        self.assertEqual(self.ok("done", "delta"), "fatto: delta\n")
+        self.assertEqual([c[0] for c in self.google()], ["events.delete"])
+        (self.base / "google.log").unlink()
+        past = local(hours=-1)
+        self.add("r-bbbb", "past", past, "fired", event_id="ev", fired_at=past.isoformat())
+        self.ok("done", "past")
+        self.assertEqual(self.google(), [])
+
+    def test_done_completes_the_task(self):
+        self.new("task")
+        self.assertEqual(self.ok("done", "delta"), "fatto: delta\n")
+        self.assertEqual(self.google()[0][1]["body"], {"status": "completed"})
+
+    def test_done_and_rm_name_the_copy_they_missed(self):
+        for mirror, label in (("calendar", "Google Calendar"), ("task", "Google Tasks")):
+            for cmd, word in (("done", "fatto"), ("rm", "annullato")):
+                for flag in ("GOOGLE_FAIL", "GOOGLE_EXIT"):
+                    self.new(mirror)
+                    self.flag(flag)
+                    self.assertEqual(self.ok(cmd, "delta"), f"{word}: delta ({label} non aggiornato)\n")
+                    self.unflag(flag)
+                    self.reset()
+
+    def test_a_copy_the_user_already_deleted_is_not_a_failure(self):
+        self.new("calendar")
+        self.flag("GOOGLE_GONE")
+        self.assertEqual(self.ok("rm", "delta"), "annullato: delta\n")
+
+    def test_nothing_is_touched_without_a_stored_id(self):
+        for cmd in (["snooze", "delta", "1h"], ["done", "delta"], ["rm", "delta"]):
+            self.new("none")
+            self.ok(*cmd)
+            self.reset()
+        self.assertEqual(self.google(), [])
+
+
+class LiveDatabase(Sandbox):
+    """Rows, jobs and wrappers written by the previous version keep working."""
+
+    def test_old_rows_fire_snooze_and_close(self):
+        self.add("r-0001", "chiamare alfa", local(), mirror="calendar", event_id="ev1", job_id="old-r-0001")
+        self.add("r-0002", "pagare beta", local(days=2), mirror="calendar", event_id="ev2")
+        self.add("r-0003", "spedire gamma", local(days=3), mirror="task", task_id="ta3")
+        for rid, days in (("r-0001", 0), ("r-0002", 2), ("r-0003", 3)):
+            self.add_job(rid, local(days=days))
+        scripts = self.home / "scripts"
+        (scripts / "reminders").mkdir(parents=True)
+        (scripts / "hermes-remind.py").symlink_to(SCRIPT)
+        wrapper = scripts / "reminders" / "fire-r-0001.py"
+        wrapper.write_text(
+            "import runpy, sys\n"
+            "from pathlib import Path\n"
+            'main = Path(__file__).resolve().parents[1] / "hermes-remind.py"\n'
+            "sys.argv = [\"hermes-remind\", \"fire\", 'r-0001']\n"
+            'runpy.run_path(str(main), run_name="__main__")\n')
+        proc = subprocess.run([sys.executable, str(wrapper)], capture_output=True, text=True, env=self.env)
+        self.assertRegex(proc.stdout, r"^Promemoria \d\d:\d\d — chiamare alfa\n$")
+        self.ok("snooze", "beta", "1d")
+        self.ok("done", "gamma")
+        self.ok("done", "alfa")
+        self.assertEqual([self.row(f"r-000{n}")["status"] for n in (1, 2, 3)], ["done", "pending", "done"])
+        self.assertEqual([c[0] for c in self.google()], ["events.patch", "tasks.patch"])
 
 
 if __name__ == "__main__":

@@ -27,7 +27,9 @@ Commands
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -98,7 +100,7 @@ def human_when(at: datetime) -> str:
 _MIRROR_IT = {"calendar": "Google Calendar", "task": "Google Tasks"}
 
 
-def human_warning(warning: str) -> str:
+def human_warning(warning: str, verb: str = "creata", rings: bool = True) -> str:
     """One clean line for a refused mirror. The raw exception stays in --json."""
     kind, _, detail = warning.partition(": ")
     mirror = _MIRROR_IT.get(kind.strip(), kind.strip() or "copia")
@@ -106,8 +108,8 @@ def human_warning(warning: str) -> str:
     why = " (login Google scaduto)" if any(
         s in low for s in ("invalid_grant", "expired", "401", "token", "credential", "unauthorized")
     ) else ""
-    return (f"Attenzione: copia {mirror} non creata{why}. "
-            f"Il promemoria suona comunque su Telegram.")
+    line = f"Attenzione: copia {mirror} non {verb}{why}."
+    return f"{line} Il promemoria suona comunque su Telegram." if rings else line
 
 
 def parse_instant(value: str) -> datetime:
@@ -202,14 +204,34 @@ def google():
     return mod
 
 
+def google_call(fn, *args):
+    """Best effort for real: google_api.py may print and sys.exit() on a dead login."""
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            return fn(*args)
+    except SystemExit as exc:
+        raise RuntimeError(said.getvalue().strip()[:300] or f"google_api.py: exit {exc.code}") from None
+
+
+def event_times(at: datetime) -> dict:
+    return {
+        "start": {"dateTime": at.isoformat()},
+        "end": {"dateTime": (at + timedelta(minutes=EVENT_MINUTES)).isoformat()},
+    }
+
+
+def task_due(ga, at: datetime) -> str:
+    return ga._rfc3339_due(at.astimezone().strftime("%Y-%m-%d"))
+
+
 def mirror_calendar(rid: str, text: str, at: datetime) -> str:
     ga = google()
     svc = ga.build_service("calendar", "v3")
     body = {
         "summary": text,
         "description": f"Promemoria Hermes · {rid}\nCreato da hermes-remind; riceverai anche il messaggio su Telegram.",
-        "start": {"dateTime": at.isoformat()},
-        "end": {"dateTime": (at + timedelta(minutes=EVENT_MINUTES)).isoformat()},
+        **event_times(at),
         "transparency": "transparent",  # does not block the slot, only rings
         "reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": 0}]},
     }
@@ -222,8 +244,8 @@ def mirror_task(rid: str, text: str, at: datetime) -> str:
     svc = ga._tasks_service()
     body = {
         "title": text,
-        "notes": f"Promemoria {at.strftime('%H:%M')} · Hermes {rid} (l'orario vive su Telegram: l'API Tasks salva solo la data)",
-        "due": ga._rfc3339_due(at.strftime("%Y-%m-%d")),
+        "notes": f"Promemoria {at.astimezone():%H:%M} · Hermes {rid} (l'orario vive su Telegram: l'API Tasks salva solo la data)",
+        "due": task_due(ga, at),
     }
     created = svc.tasks().insert(tasklist="@default", body=body).execute()
     return created.get("id", "")
@@ -236,11 +258,47 @@ def complete_task(task_id: str) -> None:
     ).execute()
 
 
+def move_event(event_id: str, at: datetime) -> None:
+    ga = google()
+    ga.build_service("calendar", "v3").events().patch(
+        calendarId="primary", eventId=event_id, body=event_times(at)
+    ).execute()
+
+
+def move_task(task_id: str, at: datetime) -> None:
+    ga = google()
+    ga._tasks_service().tasks().patch(
+        tasklist="@default", task=task_id, body={"due": task_due(ga, at)}
+    ).execute()
+
+
 def delete_event(event_id: str) -> None:
     ga = google()
     ga.build_service("calendar", "v3").events().delete(
         calendarId="primary", eventId=event_id
     ).execute()
+
+
+def delete_task(task_id: str) -> None:
+    ga = google()
+    ga._tasks_service().tasks().delete(tasklist="@default", task=task_id).execute()
+
+
+def drop_copy(conn: sqlite3.Connection, row: dict, column: str) -> bool:
+    """Delete the event or the task of a row and forget its id. True when it is gone."""
+    try:
+        google_call(delete_event if column == "event_id" else delete_task, row[column])
+    except Exception as exc:
+        # 404/410: the user already deleted it by hand, which is what we wanted
+        if getattr(getattr(exc, "resp", None), "status", None) not in (404, 410):
+            return False
+    conn.execute(f"UPDATE reminders SET {column}=NULL WHERE id=?", (row["id"],))
+    conn.commit()
+    return True
+
+
+def not_updated(copies: list) -> str:
+    return f" ({' e '.join(copies)} non aggiornato)" if copies else ""
 
 
 # --------------------------------------------------------------------------- cron
@@ -431,14 +489,14 @@ def cmd_new(args) -> None:
 
     if args.mirror == "calendar":
         try:
-            event_id = mirror_calendar(rid, args.text, at)
+            event_id = google_call(mirror_calendar, rid, args.text, at)
             conn.execute("UPDATE reminders SET event_id=? WHERE id=?", (event_id, rid))
             out["calendar_event"] = event_id
         except Exception as exc:  # the reminder still fires; the mirror is a bonus
             out["warnings"].append(f"calendar: {exc}")
     elif args.mirror == "task":
         try:
-            task_id = mirror_task(rid, args.text, at)
+            task_id = google_call(mirror_task, rid, args.text, at)
             conn.execute("UPDATE reminders SET task_id=? WHERE id=?", (task_id, rid))
             out["task"] = task_id
         except Exception as exc:
@@ -525,35 +583,48 @@ def cmd_done(args) -> None:
     conn = db()
     row = resolve(conn, args.ref, recent=True)
     close(conn, row, "done")
-    task_note = ""
+    missed = []
     if row["task_id"]:
         try:
-            complete_task(row["task_id"])
+            google_call(complete_task, row["task_id"])
         except Exception:
-            task_note = " (Google Tasks non aggiornato)"
-    print(f"fatto: {row['text']}{task_note}")
+            missed.append("Google Tasks")
+    # A past event is history, a future one would still ring the phone.
+    if row["event_id"] and parse_instant(row["at"]) > now() and not drop_copy(conn, row, "event_id"):
+        missed.append("Google Calendar")
+    print(f"fatto: {row['text']}{not_updated(missed)}")
 
 
 def cmd_snooze(args) -> None:
     conn = db()
     row = resolve(conn, args.ref, recent=True)
     at = now() + parse_duration(args.duration)
-    if not schedule(conn, row, at, args.deliver or DEFAULT_DELIVER):
+    scheduled = schedule(conn, row, at, args.deliver or DEFAULT_DELIVER)
+    if scheduled:
+        print(f"posticipato a {human_when(at)}: {row['text']}")
+    else:
         print("Errore: il promemoria non è programmato (riprova con: hermes-remind reconcile)")
+    # Even when cron failed: the row holds the new time, and reconcile does not touch Google.
+    for kind, column, move in (("calendar", "event_id", move_event), ("task", "task_id", move_task)):
+        if row[column]:
+            try:
+                google_call(move, row[column], at)
+            except Exception as exc:
+                print(human_warning(f"{kind}: {exc}", "spostata", rings=scheduled))
+    if not scheduled:
         sys.exit(1)
-    print(f"posticipato a {human_when(at)}: {row['text']}")
 
 
 def cmd_rm(args) -> None:
     conn = db()
     row = resolve(conn, args.ref)
     close(conn, row, "cancelled")
-    if row["event_id"] and not args.keep_calendar:
-        try:
-            delete_event(row["event_id"])
-        except Exception:
-            pass
-    print(f"annullato: {row['text']}")
+    missed = []
+    if row["event_id"] and not args.keep_calendar and not drop_copy(conn, row, "event_id"):
+        missed.append("Google Calendar")
+    if row["task_id"] and not drop_copy(conn, row, "task_id"):
+        missed.append("Google Tasks")
+    print(f"annullato: {row['text']}{not_updated(missed)}")
 
 
 def cmd_reconcile(args) -> None:

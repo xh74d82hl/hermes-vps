@@ -115,5 +115,9 @@ Each of these prints one human line — `fatto: <testo>`, `posticipato a <quando
 - "annulla", "lascia perdere" → `hermes-remind rm <ref>`.
 - "che promemoria ho?", "cosa devo fare oggi?" → `hermes-remind list`.
 
+The Google copy follows: `snooze` moves the event or the task, `rm` deletes it, `done`
+completes the task and deletes an event that is still in the future. If Google refuses,
+the reminder is still right and the line says which copy was not updated: send it as it is.
+
 Do not complete Google Tasks by hand for these: `done` keeps the ledger honest.
 For reminders created outside this skill, `google-workspace` is still the tool.
