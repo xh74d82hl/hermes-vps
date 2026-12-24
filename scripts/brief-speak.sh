@@ -25,7 +25,7 @@ HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 VOICE="${BRIEF_VOICE:-it-IT-ElsaNeural}"
 MAX_CHARS="${BRIEF_MAX_CHARS:-1600}"
 STAMP="$(date +%F-%H%M)"
-OUT="/tmp/hermes-brief-$STAMP.ogg"
+OUT="/tmp/hermes-brief-$STAMP-$$.ogg"   # two runs in one minute must not share the audio
 WORK="$(mktemp -d)" || exit 1
 trap 'rm -rf "$WORK"' EXIT
 MP3="$WORK/brief.mp3"
