@@ -222,6 +222,9 @@ Steps 1-2 as the admin; steps 3-4 as the agent, because `/home/hermes` is `0700`
   the installers write, and the files `bootstrap.sh` keeps in `/etc`, with what this repo would
   install, and exits 1 on drift. (`make verify` is the
   same check, but the server has no `make`.)
+- **Root never writes below the agent's home**: the agent decides what a path there means, and a
+  planted link would send the write into the system. Installers use `agent_dir` and `agent_file`
+  from `scripts/install-agent-files.sh`, which write as the agent.
 - An installer refuses to overwrite a skill that was edited on the box. Bring the edit into
   the repo, or re-run it with `sudo env FORCE=1 bash …` to discard it.
 - `setup-backup.sh` expands `BACKUP_EXTRA_PATHS` when it writes
