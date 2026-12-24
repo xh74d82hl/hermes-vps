@@ -20,31 +20,25 @@ AGENT_USER="${AGENT_USER:?}"
 AGENT_HOME="/home/$AGENT_USER"
 # DESTDIR renders the files into a throwaway tree and changes nothing else (verify-deploy.sh).
 DESTDIR="${DESTDIR:+$(realpath -m "$DESTDIR")}"   # absolute, because of the cd
-OUT="$DESTDIR$AGENT_HOME"   # where files are written; AGENT_HOME is what they refer to
+. "$HERE/scripts/install-agent-files.sh"
 cd /
 
 log() { printf '\n==> %s\n' "$*"; }
 
 log "Checking the skills for edits made on the box"
-bash "$HERE/scripts/install-skill-guard.sh" "$OUT/.hermes/skills/productivity" reminders voice-brief
+guard_skills reminders voice-brief
 
 log "CLI"
-# -T: a link to a directory planted at the destination is replaced, not followed.
-install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT/.hermes/scripts"
-install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
-  "$HERE/scripts/hermes-remind.py" "$OUT/.hermes/scripts/hermes-remind.py"
+agent_dir 755 .hermes/scripts
+agent_file 755 "$HERE/scripts/hermes-remind.py" .hermes/scripts/hermes-remind.py
 echo "$AGENT_HOME/.hermes/scripts/hermes-remind.py"
 
 log "Wrapper (must run under the interpreter that has the Google libraries)"
 PY="$AGENT_HOME/.local/bin/hermes-python"
-# Parent too: install -d would leave a missing ~/.local owned by root.
-[ -d "$OUT/.local/bin" ] || install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
-  "$OUT/.local" "$OUT/.local/bin"
-install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
-  "$HERE/examples/hermes-python" "$OUT/.local/bin/hermes-python"
+agent_file 755 "$HERE/examples/hermes-python" .local/bin/hermes-python
 mkdir -p "$DESTDIR/usr/local/bin"
 # Run it, as the agent: being installed does not mean it finds a venv. A render assumes it does.
-if [ -n "$DESTDIR" ] || sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$PY" -c '' 2>/dev/null; then
+if [ -n "$DESTDIR" ] || as_agent "$PY" -c '' 2>/dev/null; then
   cat > "$DESTDIR/usr/local/bin/hermes-remind" <<EOF
 #!/bin/sh
 exec "$PY" "$AGENT_HOME/.hermes/scripts/hermes-remind.py" "\$@"
@@ -61,22 +55,18 @@ fi
 chmod 755 "$DESTDIR/usr/local/bin/hermes-remind"
 
 log "Skill"
-install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT/.hermes/skills/productivity/reminders"
-install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 644 \
-  "$HERE/skills/reminders/SKILL.md" "$OUT/.hermes/skills/productivity/reminders/SKILL.md"
+agent_dir 755 "$SKILLS/reminders"
+agent_file 644 "$HERE/skills/reminders/SKILL.md" "$SKILLS/reminders/SKILL.md"
 echo "$AGENT_HOME/.hermes/skills/productivity/reminders/SKILL.md"
 
 log "Per-reminder wrapper dir"
-install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 700 "$OUT/.hermes/scripts/reminders"
+agent_dir 700 .hermes/scripts/reminders
 
 log "Voice brief"
-install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
-  "$HERE/scripts/brief-speak.sh" "$OUT/.hermes/scripts/brief-speak.sh"
-install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
-  "$HERE/scripts/brief-latest.sh" "$OUT/.hermes/scripts/brief-latest.sh"
-install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT/.hermes/skills/productivity/voice-brief"
-install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 644 \
-  "$HERE/skills/voice-brief/SKILL.md" "$OUT/.hermes/skills/productivity/voice-brief/SKILL.md"
+agent_file 755 "$HERE/scripts/brief-speak.sh" .hermes/scripts/brief-speak.sh
+agent_file 755 "$HERE/scripts/brief-latest.sh" .hermes/scripts/brief-latest.sh
+agent_dir 755 "$SKILLS/voice-brief"
+agent_file 644 "$HERE/skills/voice-brief/SKILL.md" "$SKILLS/voice-brief/SKILL.md"
 echo "$AGENT_HOME/.hermes/scripts/brief-speak.sh"
 
 if [ -n "$DESTDIR" ]; then
@@ -85,8 +75,8 @@ if [ -n "$DESTDIR" ]; then
 fi
 
 log "Check"
-sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" hermes-remind list || true
-sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" hermes-remind --help >/dev/null && echo "CLI ok"
+as_agent hermes-remind list || true
+as_agent hermes-remind --help >/dev/null && echo "CLI ok"
 
 cat <<EOF
 

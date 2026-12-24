@@ -14,24 +14,24 @@ AGENT_USER="${AGENT_USER:?}"
 AGENT_HOME="/home/$AGENT_USER"
 # DESTDIR renders the files into a throwaway tree and changes nothing else (verify-deploy.sh).
 DESTDIR="${DESTDIR:+$(realpath -m "$DESTDIR")}"   # absolute, because of the cd
-SKILLS="$AGENT_HOME/.hermes/skills/productivity"
+. "$HERE/scripts/install-agent-files.sh"
+SKILL="$SKILLS/google-workspace"
+cd /
 
 log() { printf '\n==> %s\n' "$*"; }
 
 log "Checking the skill for edits made on the box"
-bash "$HERE/scripts/install-skill-guard.sh" "$DESTDIR$SKILLS" google-workspace
+guard_skills google-workspace
 
 log "Skill"
-cd "$HERE/skills/google-workspace"
-OUT="$DESTDIR$SKILLS/google-workspace"
-install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT" "$OUT/references" "$OUT/scripts"
+SRC="$HERE/skills/google-workspace"
+agent_dir 755 "$SKILL" "$SKILL/references" "$SKILL/scripts"
 # Helpers (_*.py) first: a job that starts meanwhile must not import one that is not there yet.
-for file in SKILL.md references/*.md scripts/_*.py scripts/[!_]*.py; do
+for file in "$SRC"/SKILL.md "$SRC"/references/*.md "$SRC"/scripts/_*.py "$SRC"/scripts/[!_]*.py; do
   mode=644; [ ! -x "$file" ] || mode=755
-  # -T: a link to a directory planted at the destination is replaced, not followed.
-  install -T -o "$AGENT_USER" -g "$AGENT_USER" -m "$mode" "$file" "$OUT/$file"
+  agent_file "$mode" "$file" "$SKILL/${file#"$SRC/"}"
 done
-echo "$SKILLS/google-workspace"
+echo "$AGENT_HOME/$SKILL"
 
 if [ -n "$DESTDIR" ]; then
   echo "rendered into $DESTDIR (no system changes)"
@@ -39,10 +39,8 @@ if [ -n "$DESTDIR" ]; then
 fi
 
 log "Check"
-cd /   # neutral cwd: the agent user cannot read the admin's home
 # --help loads the script and its helpers, and never opens the token.
-sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$AGENT_HOME/.local/bin/hermes-python" \
-  "$SKILLS/google-workspace/scripts/google_api.py" --help >/dev/null \
+as_agent "$AGENT_HOME/.local/bin/hermes-python" "$AGENT_HOME/$SKILL/scripts/google_api.py" --help >/dev/null \
   && echo "CLI ok" || echo "WARN: hermes-python cannot run it yet (SETUP.md section 5, step 5)" >&2
 
 cat <<EOF
