@@ -138,6 +138,16 @@ Never bind it to 0.0.0.0 and never expose the port.
 A month with a very large "out" is normal: most of it is pocket round-trips. Never report
 the gross movement as spending.
 
+## Rassegna degli abbonamenti
+
+Quando l'utente chiede perché gli abbonamenti di un mese sono alti, non usare il solo totale ricorrente o l'anomalia di categoria come dettaglio:
+
+1. Esegui `finance-ledger insights` e `finance-ledger subscriptions`. Il primo segnala scostamenti rispetto alla media; il secondo rileva pattern ricorrenti su più periodi. Nessuno dei due, da solo, è il totale documentato del mese.
+2. Esegui `finance-ledger report --month YYYY-MM` e leggi la dashboard mensile generata: riporta il totale `Abbonamenti`, gli esercenti e i movimenti disponibili, e verifica se il mese o l'archivio è parziale.
+3. Se gli importi o le righe non coincidono, usa `finance-ledger query` per controllare i movimenti del mese in `fact_feed`, `fact_stmt` e `txn_v1`, filtrando acquisti e categoria; confronta date, importi, ID e esercenti senza sommare le tabelle alla cieca, perché feed bancario ed estratto possono sovrapporsi o coprire finestre diverse. Un ID identico in feed ed estratto indica lo stesso movimento anche se le date cadono in mesi diversi: riconcilialo prima di contarlo. Se il dettaglio visibile non raggiunge il totale di categoria, non inventare le righe mancanti: dichiara lo scarto e le fonti coinvolte.
+4. Verifica i totali con aritmetica decimale e separa: abbonamenti identificati, addebiti ricorrenti probabili, spese con merchant non identificato e addebiti ripetuti da controllare. Un rilevatore può includere biglietti/trasporti ricorrenti e non includere servizi addebitati una sola volta nel periodo.
+5. Per spiegare il rialzo, evidenzia i movimenti più grandi e gli addebiti ripetuti con date/importi; chiamali duplicati solo quando ID o altri dati forti lo confermano. La descrizione del merchant (per esempio `PayPal *Netflix`) identifica l'etichetta del pagamento, non prova che l'addebito appartenga all'account del servizio dell'utente: se mostra la cronologia fatture o pagamenti del servizio, confronta data, importo e metodo di pagamento e segnala ogni discrepanza come non verificata, senza attribuirla con certezza. Non definire un merchant come abbonamento senza evidenza.
+
 ## Merchants: search, reason, classify — but never inside the import turn
 
 **The import turn must stay short.** Answer the import in three lines and stop. Then
