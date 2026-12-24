@@ -146,8 +146,9 @@ or the backup timer saves an empty agent as the new `latest`.
 ```bash
 # the Google libraries for hermes-python (~/.hermes/installs is not in the snapshot)
 sudo -iu <AGENT_USER> bash -s <<'EOF'
+UV="$(printf '%s\n' ~/.hermes/tools/uv-*/uv | sort -V | tail -n 1)"
 for p in ~/.hermes/installs/*/environments/*/venv/bin/python3; do
-  ~/.hermes/tools/uv-*/uv pip install --python "$p" google-api-python-client google-auth-oauthlib
+  "$UV" pip install --python "$p" google-api-python-client google-auth-oauthlib
 done
 EOF
 
@@ -213,6 +214,9 @@ Put it back only with the gateway stopped, owned by the agent and `0600`, then d
 | `/home/<AGENT_USER>/jobs/` | the agent's work folder, when it exists. `*.db` files in it are **not** saved: only the databases under `.hermes/` are dumped |
 | `/var/backups/hermes-dbs/` | consistent `.db.dump` copies of every SQLite database under `.hermes/`, sessions included |
 | `BACKUP_EXTRA_PATHS` from `vars.env` | whatever else you listed (e.g. `/opt/hermes-vps/vars.env`) |
+
+A database that cannot be copied, or whose copy fails its integrity check, keeps its last good dump.
+That night's alert names the database and the date of the dump the snapshot carries.
 
 Not included: `hermes-agent/` (source, re-downloaded), `tools/` and `installs/` (runtimes),
 `logs/`, the caches, and the two `/etc/hermes-*.env` files. That is why a snapshot is ~107 MB

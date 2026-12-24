@@ -6,6 +6,7 @@ rewrite those paths into a temp dir instead of adding test-only knobs to product
 
 from __future__ import annotations
 
+import datetime
 import os
 import re
 import shutil
@@ -16,7 +17,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 
 # Not preceded by a word character: "$DESTDIR/etc" is already somewhere else.
-ABSOLUTE = re.compile(r'(?<![\w.}])/(etc|run|home|var|opt|tmp|usr/local/s?bin)(?=[/"])')
+ABSOLUTE = re.compile(r'(?<![\w.}])/(etc|run|home|var|opt|tmp|proc|usr/local/s?bin)(?=[/"])')
 
 # Runs the command as the current user. No login shell: the profile would reset PATH.
 SUDO = """#!/bin/bash
@@ -45,6 +46,27 @@ except sqlite3.Error as exc:
     raise SystemExit(1)
 """
 
+# Host figures. A test moves one of them through the environment; the other columns hold
+# different values, so a script that reads the wrong one is noticed.
+HOST = {
+    "df": r"""#!/bin/bash
+echo "Filesystem 1024-blocks Used Available Capacity Mounted"
+echo "/dev/x 99 99 9G ${T_DISK:-10}% /"
+""",
+    "free": r"""#!/bin/bash
+echo "Mem: 8000 7900 100 90 80 ${T_MEM:-4000}"
+""",
+    "restic": r"""#!/bin/bash
+echo "[{\"time\": \"${T_SNAPSHOT:-$(date -Is)}\"}]"
+""",
+}
+
+
+def snapshot_aged(hours: int) -> dict[str, str]:
+    """Environment for a newest snapshot taken this many whole hours ago."""
+    age = datetime.timedelta(hours=hours, minutes=30)
+    return {"T_SNAPSHOT": (datetime.datetime.now(datetime.timezone.utc) - age).isoformat()}
+
 
 class Sandbox:
     def __init__(self) -> None:
@@ -61,6 +83,7 @@ class Sandbox:
             "LOG": str(self.root / "log"),
             "ROOT": str(self.root),
         }
+        self.write("proc/loadavg", "0.10 0.10 0.10 1/1 1\n")
         self.stub("sudo", SUDO)
         if not shutil.which("sqlite3"):
             self.stub("sqlite3", SQLITE3)
@@ -86,6 +109,17 @@ class Sandbox:
 
     def stub(self, name: str, text: str, where: str = "bin") -> Path:
         return self.write(f"{where}/{name}", text, 0o755)
+
+    def host(self) -> None:
+        for name, text in HOST.items():
+            self.stub(name, text)
+
+    def process(self, pid: int, anon_mb: int) -> None:
+        """/proc/<pid>/status where every figure but RssAnon is far above any threshold."""
+        rows = {"VmPeak": 9000, "VmSize": 9000, "VmHWM": 5000, "VmRSS": 5000,
+                "RssAnon": anon_mb, "RssFile": 5000, "RssShmem": 5000}
+        self.write(f"proc/{pid}/status", "Name:\tpython\n" + "".join(
+            f"{key}:\t{mb * 1024} kB\n" for key, mb in rows.items()))
 
     def script(self, name: str) -> Path:
         """Copy scripts/<name> into the sandbox with its absolute paths rewritten."""

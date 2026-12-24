@@ -129,6 +129,10 @@ class Speak(Sandbox):
         self.assertNotIn("dentista", (self.base / "calls").read_text())  # argv is world-readable
         self.assertEqual(list(self.scratch.iterdir()), [])
 
+    def test_two_runs_in_one_minute_do_not_share_the_audio(self):
+        self.interpreter("3.14.9+1")
+        self.assertNotEqual(self.speak().stdout, self.speak().stdout)
+
     def test_newest_interpreter_that_works_wins(self):
         self.interpreter("3.14.9+1")
         self.interpreter("3.14.10+1")

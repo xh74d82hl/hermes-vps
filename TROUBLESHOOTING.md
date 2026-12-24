@@ -26,8 +26,10 @@ commands — `hermes-remind` and the Google skill scripts assume `~/.local/bin/h
 Runtime packages for tools must be installed into the gateway interpreter:
 
 ```bash
-P=$(echo ~/.hermes/tools/python-*/bin/python3)
-~/.hermes/tools/uv-*/uv pip install --python "$P" edge-tts
+# updates leave old versions behind: take the newest of each
+P="$(printf '%s\n' ~/.hermes/tools/python-*/bin/python3 | sort -V | tail -n 1)"
+UV="$(printf '%s\n' ~/.hermes/tools/uv-*/uv | sort -V | tail -n 1)"
+"$UV" pip install --python "$P" edge-tts
 ```
 
 ## `hermes config` refuses to save: "has a formatting error"

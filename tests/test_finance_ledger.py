@@ -211,6 +211,17 @@ class QueryTest(LedgerCase):
         self.assertEqual(json.loads(self.ok("query", "pragma user_version;")),
                          [{"user_version": 0}])
 
+    def test_two_locks_and_each_holds_alone(self):
+        conn = self.ledger.connect_ro(self.db)
+        self.addCleanup(conn.close)
+        # a temporary table does not touch the file: only query_only refuses it
+        with self.assertRaises(sqlite3.OperationalError):
+            conn.execute("CREATE TEMP TABLE scratch (a)")
+        # and with that one off, the file is still open read-only
+        conn.execute("PRAGMA query_only=OFF")
+        with self.assertRaises(sqlite3.OperationalError):
+            conn.execute("DELETE FROM fact_stmt")
+
     def test_refuses_every_write(self):
         before = self.dump("fact_stmt", "merchant")
         for text in ("WITH t AS (SELECT 'a1:conto' id) DELETE FROM fact_stmt"
@@ -294,9 +305,15 @@ class CheckTest(HealthyMonth):
         self.assertNotIn("nota:", out)
 
     def test_a_derived_balance_never_verifies_itself(self):
-        lines = [l for l in self.ok("check").splitlines() if "deposito" in l]
-        self.assertTrue(any("non verificabile" in l for l in lines), lines)
-        self.assertFalse(any("verificato" in l for l in lines), lines)
+        # older versions left on SVGS a figure of ours: here it equals the Pocket's chain
+        self.statement("2030-02-01", "2030-02-28", {"pocket": (520, 0, 0, 520)}, sid="s2")
+        out = self.ok("check")
+        self.assertIn("pocket: non verificabile, saldo derivato", out)
+        self.assertNotIn("pocket: saldo verificato", out)
+        self.ok("reconcile")
+        february = [l for l in self.ok("periods").splitlines() if l.startswith("2030-02")]
+        self.assertIn("NON riconciliato", february[0])
+        self.assertIn("non verificabile", february[0])
 
     def test_a_missing_balance_is_not_verifiable(self):
         self.sql("UPDATE account SET balance=NULL WHERE kind='CACC'")
@@ -652,6 +669,50 @@ class NameRulesTest(LedgerCase):
             for name in names:
                 with self.subTest(name):
                     self.assertEqual(self.ledger.literal_category(name), category)
+
+
+class PolicyTest(LedgerCase):
+    """The classification policy of AGENTS.md, through the commands that apply it."""
+
+    def test_what_the_name_alone_decides(self):
+        policy = {
+            # tobacco wins over the bar rule, wherever the word sits
+            "Smoking": ["Tabaccheria Prova", "Tabacchi Prova", "Bar Tabacchi Prova",
+                        "Tabaccheria Bar Prova", "Caffe Tabacchi Prova"],
+            # payment methods, not shops
+            "Pagamenti a rate": ["PayPal *Paga in 3 rate", "Klarna", "Scalapay"],
+            "Contanti": ["Prelievo contanti"],
+            "Bar e ristoranti": ["Bar Prova"],
+            "Spesa": ["Conad", "Lidl"], "Trasporti": ["Eni", "Trenitalia"],
+            "Abbonamenti": ["Netflix"], "Abbigliamento": ["Zara"],
+            "Casa e arredamento": ["Ikea"], "Elettronica": ["Unieuro"],
+            # no evidence, no category
+            "Da classificare": ["Bottega Prova"]}
+        self.new_db()
+        for name in sum(policy.values(), []):
+            self.stmt_row(name, "conto", "2030-01-05", -1.0, name)
+        self.ok("literals")
+        found = dict(self.sql("SELECT name, category FROM merchant"))
+        self.assertEqual(found, {n: c for c, names in policy.items() for n in names})
+
+    def test_what_the_ateco_code_decides(self):
+        self.new_db()
+        self.stmt_row("a", "conto", "2030-01-05", -1.0, "Bottega Prova")
+        for code, category in {"47.26": "Smoking", "47.26.00": "Smoking", "47.11": "Spesa",
+                               "47.21": "Spesa", "47.29": "Spesa", "47.19": "Shopping",
+                               "56.30": "Bar e ristoranti"}.items():
+            with self.subTest(code):
+                self.ok("classify", "--key", "bottega prova", "--ateco", code)
+                self.assertEqual(self.sql("SELECT category FROM merchant"), [(category,)])
+        # a code nobody mapped is not a reason to guess
+        self.assertEqual(self.cli("classify", "--key", "bottega prova", "--ateco", "01.11")[0], 1)
+        self.assertEqual(self.sql("SELECT category FROM merchant"), [("Bar e ristoranti",)])
+
+    def test_nights_out_are_a_category_of_their_own(self):
+        self.new_db()
+        self.stmt_row("a", "conto", "2030-01-05", -1.0, "Bottega Prova")
+        self.ok("classify", "--key", "bottega prova", "--category", "Aperitivi e serate")
+        self.assertEqual(self.sql("SELECT category FROM merchant"), [("Aperitivi e serate",)])
 
 
 STATEMENT = """

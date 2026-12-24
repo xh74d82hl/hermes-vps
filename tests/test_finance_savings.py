@@ -77,6 +77,41 @@ class RemapTest(SavingsCase):
         for private in ("p1", "p6", "EUR", "Pocket", "potenziato", "18.0", "18,0"):
             self.assertNotIn(private, out)
 
+    def test_the_dry_run_leaves_an_old_database_as_it_is(self):
+        # the live file had the view of the version before: opening it to count replaced it
+        self.sql("DROP VIEW txn")
+        self.sql(base.OLD_VIEW)
+        self.db.chmod(0o640)
+        before = self.db.read_bytes(), self.db.stat(), sorted(self.dir.iterdir())
+        trial = self.ok("remap-savings")
+        after = self.db.read_bytes(), self.db.stat(), sorted(self.dir.iterdir())
+        self.assertEqual(after[0], before[0])
+        self.assertEqual((after[1].st_mode, after[1].st_mtime_ns),
+                         (before[1].st_mode, before[1].st_mtime_ns))
+        self.assertEqual(after[2], before[2])
+        # and it still announces what --apply then does
+        self.assertEqual(self.counts(self.ok("remap-savings", "--apply")), self.counts(trial))
+        self.assertIn("covered_until", self.sql("SELECT sql FROM sqlite_master WHERE name='txn'")[0][0])
+
+    def test_the_dry_run_reads_a_database_without_the_newest_columns(self):
+        self.sql("ALTER TABLE account DROP COLUMN label")
+        self.assertEqual(self.counts(self.ok("remap-savings"))["righe"], 8)
+
+    def test_without_apply_the_function_rolls_back_on_the_file_too(self):
+        # the command works on a copy, which would hide a commit here
+        before = self.everything()
+        conn = self.ledger.connect(self.db)
+        self.addCleanup(conn.close)
+        self.assertEqual(self.counts(self.ledger.remap_savings(conn, apply=False))["righe"], 8)
+        self.assertEqual(self.everything(), before)
+
+    def test_the_dry_run_creates_no_database(self):
+        missing = self.dir / "altrove.db"
+        code, _, err = self.cli("remap-savings", "--db", missing)
+        self.assertEqual(code, 1)
+        self.assertIn("database non leggibile", err)
+        self.assertFalse(missing.exists())
+
     def test_apply_repairs_the_rows_and_nothing_else(self):
         before = self.everything()
         out = self.ok("remap-savings", "--apply")

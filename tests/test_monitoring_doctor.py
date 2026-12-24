@@ -1,6 +1,7 @@
 """doctor.sh: it must see what is really in force, and count without reading out content."""
 
 import datetime
+import gzip
 import json
 import os
 import re
@@ -9,13 +10,14 @@ import sqlite3
 import time
 import unittest
 
-from monitoring.sandbox import REPO, Sandbox
+from monitoring.sandbox import REPO, Sandbox, snapshot_aged
 
 SSHD = """permitrootlogin {root}
 passwordauthentication {password}
 kbdinteractiveauthentication {kbd}
 """
 F2B_ERROR = "fail2ban.actions        [7]: ERROR   Failed to execute ban jail 'sshd' action 'nftables'"
+F2B_START = "fail2ban.server         [7]: INFO    Starting Fail2ban v1.1.0"
 SECRET_TEXT = "chiamare il dentista"
 
 
@@ -24,7 +26,7 @@ class DoctorTest(unittest.TestCase):
         self.box = Sandbox()
         self.addCleanup(self.box.close)
         box = self.box
-        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        box.host()
         box.write("opt/hermes-vps/vars.env", "AGENT_USER=hermes\n")
         box.write("etc/os-release", "PRETTY_NAME=Test\n")
         box.write("etc/hermes-backup.env", "HEARTBEAT_URL=x\n")
@@ -35,7 +37,6 @@ class DoctorTest(unittest.TestCase):
         box.stub("loginctl", "#!/bin/bash\necho yes\n")
         box.stub("ffmpeg", "#!/bin/bash\necho 'ffmpeg version 7'\n")
         box.stub("hermes", "#!/bin/bash\necho '[active]'\n", "home/hermes/.local/bin")
-        box.stub("restic", f"#!/bin/bash\necho '{json.dumps([{'time': now}])}'\n")
         box.stub("fail2ban-client", "#!/bin/bash\n")
         self.started = int(time.time()) - 3600
         systemctl = f"""#!/bin/bash
@@ -50,7 +51,7 @@ esac
         box.stub("systemctl", systemctl)
         box.stub("systemctl", systemctl, "home/hermes/.local/bin")  # as_agent sets its own PATH
         self.sshd()
-        self.f2b_log()
+        self.f2b_log((0, F2B_START))
         self.reminders()
         self.script = box.script("doctor.sh")
 
@@ -60,12 +61,15 @@ esac
         out = SSHD.format(root=root, password=password, kbd=kbd)
         self.box.stub("sshd", f'#!/bin/bash\n[ "$1" = -T ] && printf "%s" "{out}"\n')
 
-    def f2b_log(self, *lines: tuple[int, str]) -> None:
+    def f2b_log(self, *lines: tuple[int, str], name: str = "fail2ban.log") -> None:
+        """lines: seconds from the service start, text. A .gz name is written compressed."""
         def stamp(offset: int) -> str:
             return time.strftime("%Y-%m-%d %H:%M:%S,171", time.localtime(self.started + offset))
-        self.box.write("var/log/fail2ban.log", "".join(f"{stamp(o)} {text}\n" for o, text in lines))
+        path = self.box.write(f"var/log/{name}", "".join(f"{stamp(o)} {text}\n" for o, text in lines))
+        if name.endswith(".gz"):
+            path.write_bytes(gzip.compress(path.read_bytes()))
 
-    def reminders(self, *rows: tuple[str, int, str], jobs: tuple[str, ...] = ()) -> None:
+    def reminders(self, *rows: tuple[str, float, str], jobs: tuple[str, ...] = ()) -> None:
         """rows: id, minutes from now, status. Uses the real CLI, whose output doctor parses."""
         path = self.box.hermes / "reminders.db"
         path.unlink(missing_ok=True)
@@ -166,9 +170,43 @@ esac
         self.f2b_log((-60, F2B_ERROR))
         self.assertOneFail("1 ban(s)", F2B_TS="")
 
+    def test_fail2ban_failures_in_the_rotated_log(self):
+        # logrotate runs on Sunday shortly before the digest: this run's lines have moved.
+        for name in ("fail2ban.log.1", "fail2ban.log.2.gz"):
+            with self.subTest(name=name):
+                self.f2b_log((-60, F2B_ERROR), (0, F2B_START), (60, F2B_ERROR), name=name)
+                self.f2b_log()
+                self.assertOneFail("1 ban(s)")
+                self.f2b_log((90, F2B_ERROR))
+                self.assertOneFail("2 ban(s)")
+                (self.box.root / "var/log" / name).unlink()
+
+    def test_fail2ban_rotated_log_without_failures(self):
+        self.f2b_log((-60, F2B_ERROR), name="fail2ban.log.2.gz")
+        self.f2b_log((0, F2B_START), (60, "NOTICE [sshd] Ban x"), name="fail2ban.log.1")
+        self.f2b_log()
+        self.assertIn("  OK    no failed bans since fail2ban started", self.doctor())
+
+    def assertBansNotVerified(self):
+        out = self.doctor()
+        self.assertRegex(out, r"  WARN  .*fail2ban")
+        self.assertNotIn("no failed bans", out)
+
     def test_fail2ban_log_missing_is_not_ok(self):
         (self.box.root / "var/log/fail2ban.log").unlink()
-        self.assertRegex(self.doctor(), r"  WARN  .*fail2ban")
+        self.assertBansNotVerified()
+
+    def test_fail2ban_log_without_a_line_from_this_run_is_not_ok(self):
+        self.f2b_log()
+        self.assertBansNotVerified()
+        self.f2b_log((-60, "NOTICE [sshd] Ban x"))
+        self.assertBansNotVerified()
+
+    def test_fail2ban_rotated_log_that_cannot_be_read(self):
+        self.box.write("var/log/fail2ban.log.2.gz", "not gzip at all").write_bytes(b"\x1f\x8b\x08broken")
+        self.assertBansNotVerified()
+        self.f2b_log((0, F2B_START), (60, F2B_ERROR))
+        self.assertOneFail("1 ban(s)")
 
     def test_reminders_scheduled(self):
         self.reminders(("r-1", 60, "pending"), ("r-2", -600, "fired"), jobs=("remind:r-1",))
@@ -176,10 +214,17 @@ esac
         self.assertIn("  OK    1 pending reminder(s)", out)
         self.assertNotIn("  FAIL", out)
 
-    def test_reminder_overdue(self):
-        self.reminders(("r-1", -20, "pending"), ("r-2", -5, "pending"),
+    def test_reminder_overdue_threshold(self):
+        # 15 minutes, the same limit hermes-remind uses to call a reminder late.
+        self.reminders(("r-1", -14.5, "pending"), jobs=("remind:r-1",))
+        self.assertEqual(self.fails(), [])
+        self.reminders(("r-1", -15.1, "pending"), ("r-2", -5, "pending"),
                        jobs=("remind:r-1", "remind:r-2"))
         self.assertOneFail("1 pending reminder(s) overdue")
+
+    def test_snapshot_age_threshold(self):
+        self.assertEqual(self.fails(**snapshot_aged(36)), [])
+        self.assertOneFail("latest snapshot 37h old", **snapshot_aged(37))
 
     def test_reminder_without_a_job(self):
         self.reminders(("r-1", 60, "pending"), ("r-2", 60, "pending"), jobs=("remind:r-2", "brief"))

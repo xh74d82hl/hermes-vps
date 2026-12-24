@@ -37,7 +37,8 @@ SRC="/home/$AGENT_USER/.hermes"
 DUMP=/var/backups/hermes-dbs
 mkdir -p "\$DUMP"; chmod 700 "\$DUMP"
 # As the agent: opening a live database creates -wal and -shm files next to it, and root must not
-# write below a home whose paths the agent controls. Root only receives the finished copy.
+# write below a home whose paths the agent controls. Root only receives the finished copy, and
+# checks that before it counts. The timeout waits for a writer to finish.
 dump() { # database
   sudo -u $AGENT_USER env HOME=/home/$AGENT_USER sh -c '
     set -eu
@@ -58,13 +59,29 @@ declare -A known=()
 scan=ok
 mapfile -d '' -t dbs < <(find "\$SRC" -name '*.db' -not -path '*/hermes-agent/*' -print0)
 wait "\$!" || { scan=incomplete; failed+=("database scan"); }
+new="\$DUMP/.new"
 for db in "\${dbs[@]}"; do
-  out="\$DUMP/\$(echo "\${db#\$SRC/}" | tr '/' '_').dump"
+  name="\${db#\$SRC/}"
+  out="\$DUMP/\$(echo "\$name" | tr '/' '_').dump"
   known["\$out"]=1
-  # Whole or not at all: a dump that fails tonight must not truncate the last good one.
-  if dump "\$db" > "\$out.part"; then mv -f "\$out.part" "\$out"
-  else rm -f "\$out.part"; failed+=("database \${db#\$SRC/}"); fi
+  check=""
+  rm -f "\$new" "\$new"-*
+  # .backup copies a damaged page and exits 0, so the copy must pass the drill's own check
+  # before it replaces the last good one.
+  # The rm drops the -wal/-shm of an interrupted sqlite3: beside a new dump they could spoil it.
+  if dump "\$db" > "\$new" \\
+    && check="\$(sqlite3 "\$new" 'PRAGMA integrity_check(1);' 2>&1)" && [ "\$check" = ok ] \\
+    && rm -f "\$out-wal" "\$out-shm" && mv -f "\$new" "\$out"; then
+    continue
+  fi
+  [ -z "\$check" ] || echo "\$name: copy rejected: \${check//\$'\\n'/ }" >&2
+  if [ -s "\$out" ]; then
+    failed+=("database \$name (its dump is from an earlier night: \$(date -r "\$out" +%F))")
+  else
+    failed+=("database \$name (no earlier dump)")
+  fi
 done
+rm -f "\$new" "\$new"-*
 # The agent's work folder is optional: unlike a listed path, its absence is not a failure.
 JOBS="/home/$AGENT_USER/jobs"
 extra=()
