@@ -32,6 +32,7 @@ CUT_OFF_SINCE_1405 = ("Gateway scollegato da Telegram dalle 14:05 circa: il serv
 FROZEN_SINCE_1405 = ("Gateway bloccato almeno dalle 14:05: il servizio è attivo ma non dà segni di vita. "
                      "Ti avviso quando riparte.")
 
+ALSO_STOPPED = "Gateway ora anche fermo: il servizio non è più attivo. Ti avviso quando riparte."
 CANNOT_ASK = "cannot run commands as hermes: the gateway was not checked\n"
 
 
@@ -82,8 +83,14 @@ class WatchTest(unittest.TestCase):
     def assertSays(self, message, **env):
         self.assertEqual(self.check(**env), ([message], ""))
 
+    def assertBack(self, message):
+        """The first good check says nothing, the second gives the all-clear."""
+        self.assertQuiet()
+        self.assertSays(message)
+        self.assertNoOutageOpen()
+
     def assertNoOutageOpen(self):
-        self.assertEqual(list(self.state.iterdir()), [])
+        self.assertEqual(list(self.state.glob("outage*")), [])
 
     # --- the ordinary story
 
@@ -107,9 +114,8 @@ class WatchTest(unittest.TestCase):
                 for _ in range(3):
                     self.assertQuiet()
                 self.gateway()
-                self.assertSays(back)
+                self.assertBack(back)
                 self.assertQuiet()
-                self.assertNoOutageOpen()
 
     def test_every_state_that_is_not_active_counts(self):
         # An empty answer is a user manager that does not reply: nothing runs under it either.
@@ -120,6 +126,7 @@ class WatchTest(unittest.TestCase):
                 self.assertQuiet()
                 self.assertSays(STOPPED_SINCE_1405)
                 self.gateway()
+                self.check()
                 self.check()
 
     def test_a_restart_or_a_short_reconnect_is_not_news(self):
@@ -140,6 +147,44 @@ class WatchTest(unittest.TestCase):
         self.gateway("active", CUT_OFF)
         self.assertQuiet()
 
+    def test_a_gateway_that_then_stops_is_news_once(self):
+        for file, told in ((CUT_OFF, CUT_OFF_SINCE_1405), (FROZEN, FROZEN_SINCE_1405)):
+            with self.subTest(told):
+                self.now = START
+                self.gateway("active", file)
+                self.assertQuiet()
+                self.assertSays(told)
+                self.gateway("inactive")
+                self.assertQuiet()
+                self.assertEqual(self.check(rc=1, NOTIFY_RC="22")[0], [])
+                self.assertSays(ALSO_STOPPED)
+                for unit in ("inactive", "active", "inactive", "inactive", "inactive"):
+                    self.gateway(unit, file)
+                    self.assertQuiet()
+                self.gateway()
+                self.assertBack("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 50 min, "
+                                "dalle 14:05 alle 14:55.")
+
+    def test_a_restart_while_cut_off_is_not_news(self):
+        self.gateway("active", CUT_OFF)
+        self.assertQuiet()
+        self.assertSays(CUT_OFF_SINCE_1405)
+        for unit, file in (("inactive", UP), ("active", CUT_OFF), ("inactive", UP), ("active", UP), ("inactive", UP)):
+            self.gateway(unit, file)
+            self.assertQuiet()
+
+    def test_an_unstable_link_is_one_outage(self):
+        self.gateway("active", CUT_OFF)
+        self.assertQuiet()
+        self.assertSays(CUT_OFF_SINCE_1405)
+        for _ in range(4):
+            for file in (UP, CUT_OFF, CUT_OFF):
+                self.gateway("active", file)
+                self.assertQuiet()
+        self.gateway()
+        self.assertBack("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 1 h 10 min, "
+                        "dalle 14:05 alle 15:15.")
+
     def test_a_single_bad_check_of_long_ago_is_not_the_first_of_two(self):
         # The box was switched off right after it.
         self.gateway("inactive")
@@ -152,7 +197,7 @@ class WatchTest(unittest.TestCase):
         self.check()
         self.check(minutes=26 * 60)
         self.gateway()
-        self.assertSays("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 1 g 2 h, "
+        self.assertBack("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 1 g 2 h, "
                         "dalle 14:05 del 05/03 alle 16:10.")
 
     # --- "connected" is worth something only when the living gateway wrote it just now
@@ -166,9 +211,8 @@ class WatchTest(unittest.TestCase):
                 self.assertSays(FROZEN_SINCE_1405)
                 self.assertQuiet()
                 self.gateway()
-                self.assertSays("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 15 min, "
+                self.assertBack("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 15 min, "
                                 "dalle 14:05 alle 14:20.")
-                self.assertNoOutageOpen()
 
     def test_recent_or_future_stamp_is_alive(self):
         rome = datetime.timezone(datetime.timedelta(hours=1))
@@ -242,6 +286,7 @@ class WatchTest(unittest.TestCase):
         self.check()
         self.check()
         self.gateway("active", {})
+        self.assertEqual(self.check()[0], [])
         self.assertEqual(self.check()[0], [
             "Gateway di nuovo attivo, ma non riesco a leggere se è collegato a Telegram: è rimasto fuori "
             "circa 10 min, dalle 14:05 alle 14:15."])
@@ -254,8 +299,24 @@ class WatchTest(unittest.TestCase):
         self.gateway("active", None)
         self.assertEqual(self.check()[0], [])
         self.gateway()
-        self.assertEqual(self.check()[0], ["Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori "
-                                           "circa 15 min, dalle 14:05 alle 14:20."])
+        self.assertBack("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 15 min, "
+                        "dalle 14:05 alle 14:20.")
+
+    def test_since_when_the_file_has_been_unreadable(self):
+        # For doctor.sh: without an alert, nobody would notice that the watch cannot see Telegram.
+        unreadable = self.state / "unreadable"
+        self.gateway("inactive", None)
+        self.check()
+        self.assertFalse(unreadable.exists())  # a stopped gateway is another matter
+        for _ in range(2):  # the second time it starts from zero
+            self.gateway("active", None)
+            began = int(self.now.timestamp())
+            for _ in range(3):
+                self.check()
+                self.assertEqual(unreadable.read_text(), f"{began}\n")
+            self.gateway("active", CUT_OFF)
+            self.assertQuiet()
+            self.assertFalse(unreadable.exists())
 
     # --- when something of its own fails
 
@@ -276,6 +337,7 @@ class WatchTest(unittest.TestCase):
         self.gateway()
         back = ("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 10 min, "
                 "dalle 14:05 alle 14:15.")
+        self.assertQuiet()
         for _ in range(2):
             self.assertIn(back, self.check(rc=1, NOTIFY_RC="22")[1])
         self.assertSays(back)
@@ -287,7 +349,7 @@ class WatchTest(unittest.TestCase):
         self.check()
         self.check(rc=1, NOTIFY_RC="6")
         self.gateway()
-        self.assertSays("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 10 min, "
+        self.assertBack("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 10 min, "
                         "dalle 14:05 alle 14:15.")
 
     def test_down_again_before_the_all_clear_got_through(self):
@@ -295,38 +357,52 @@ class WatchTest(unittest.TestCase):
         self.check()
         self.assertSays(STOPPED_SINCE_1405)
         self.gateway()
+        self.assertQuiet()
         self.check(rc=1, NOTIFY_RC="22")
         self.gateway("inactive")
         self.assertQuiet()  # as far as the owner knows, it never came back
         self.gateway()
-        self.assertSays("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 20 min, "
-                        "dalle 14:05 alle 14:25.")
+        self.assertBack("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 25 min, "
+                        "dalle 14:05 alle 14:30.")
 
     @unittest.skipIf(os.getuid() == 0, "root writes everywhere")
     def test_nothing_is_sent_when_it_cannot_be_recorded(self):
         # Otherwise a full disk would repeat the message every five minutes.
-        self.gateway("inactive")
-        self.check()
-        for unit in ("inactive", "active"):
-            with self.subTest(unit):
+        for unit, good_checks in (("inactive", 0), ("active", 0), ("active", 1)):
+            with self.subTest(unit=unit, good_checks=good_checks):
+                self.gateway("inactive")
+                self.check()
+                if unit == "active":
+                    self.check()
                 self.gateway(unit)
+                for _ in range(good_checks):
+                    self.check()
                 self.state.chmod(0o500)
                 messages, err = self.check(rc=1)
                 self.assertEqual(messages, [])
                 self.assertIn("cannot write", err)
                 self.state.chmod(0o700)
-                self.gateway("inactive")
+                self.gateway()
                 self.check()
+                self.check()
+                self.assertNoOutageOpen()
 
-    def test_damaged_state_starts_over(self):
-        for text in ("", "garbage\n", "2 x 1 0 stopped\n", "2 1 1\n"):
+    def test_a_state_of_another_shape_starts_over_quietly(self):
+        long_ago = int(START.timestamp()) - 86400
+        for text in ("", "garbage\n", "2 x 1 0 0\n", "2 1 1\n", "2 1 3 0 0\n",
+                     f"9 {long_ago} 1 0 cut-off\n", f"9 {long_ago} 1 {long_ago} stopped\n"):  # before five numbers
             with self.subTest(text):
                 self.now = START
                 (self.state / "outage").write_text(text)
+                self.assertQuiet()
+                self.assertNoOutageOpen()
+                self.now = START
+                (self.state / "outage").write_text(text)
                 self.gateway("inactive")
-                self.assertEqual(self.check()[0], [])
+                self.assertQuiet()
                 self.assertSays(STOPPED_SINCE_1405)
                 self.gateway()
+                self.check()
                 self.check()
 
     def test_agent_session_that_cannot_be_asked_is_a_failure(self):
