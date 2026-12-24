@@ -25,3 +25,10 @@ One line per item. Open work is in `TODO.md`. Counts only: this repo is public.
   cleared first, read-only jobs ignore locks). The gateway watch sees a frozen gateway, sends one pair
   of messages however unstable the link, and `doctor.sh` tells what the watch cannot. The monthly check
   remembers its last good run. `approvals.mode` and the oldest restic that works (0.16) are documented.
+- Sweep of the open list. Alerts are tried again until delivered, `doctor.sh` remembers failures across
+  reboots, an emptied database cannot replace its dump, the guard reports what it cannot read, a stuck
+  voice service holds nothing, `verify-deploy.sh` covers the SSH hardening. `link-librarian` is in the
+  repo; `merchant-classification.md` stays on the box because it is about the owner's own shops.
+- Ledger: bank and statement rows matched one to one in one place (`feed_match`; no row or total changed
+  on the live data) and `enrich` goes through the whole queue. Pending merchants from 83 to 42,
+  unclassified purchases from 99 to 46 of 378; an independent second look put 4 doubtful ones back.
