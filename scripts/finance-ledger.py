@@ -489,6 +489,22 @@ def connect(path: Path) -> sqlite3.Connection:
             path.chmod(0o600)      # transactions are personal data
     except OSError:
         pass
+    return upgrade(conn)
+
+
+def connect_copy(path: Path) -> sqlite3.Connection:
+    """The database copied in memory and upgraded there: a dry run leaves even an old file as it is."""
+    try:
+        source = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)
+        conn = sqlite3.connect(":memory:")
+        source.backup(conn)
+    except sqlite3.Error as exc:
+        raise SystemExit(f"database non leggibile ({path}): {exc}")
+    source.close()
+    return upgrade(conn)
+
+
+def upgrade(conn: sqlite3.Connection) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     if schema_current(conn):
         return conn
@@ -2240,7 +2256,8 @@ def main() -> None:
                    else search_web(a.query, a.limit))
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return
-    conn = connect_ro(a.db) if a.cmd in READ_COMMANDS else connect(a.db)
+    conn = (connect_copy(a.db) if a.cmd == "remap-savings" and not a.apply
+            else connect_ro(a.db) if a.cmd in READ_COMMANDS else connect(a.db))
 
     if a.cmd == "ingest":
         results = [ingest(conn, pdf) for pdf in a.pdfs]
