@@ -16,6 +16,8 @@ STOPPED_SINCE_1405 = ("Gateway fermo dalle 14:05 circa: il servizio non è attiv
 CUT_OFF_SINCE_1405 = ("Gateway scollegato da Telegram dalle 14:05 circa: il servizio è attivo ma non "
                       "riceve messaggi. Ti avviso quando si ricollega.")
 
+CANNOT_ASK = "cannot run commands as hermes: the gateway was not checked\n"
+
 
 class WatchTest(unittest.TestCase):
     def setUp(self):
@@ -264,11 +266,27 @@ class WatchTest(unittest.TestCase):
                 self.check()
 
     def test_agent_session_that_cannot_be_asked_is_a_failure(self):
-        self.box.stub("sudo", "#!/bin/bash\nexit 1\n")
-        messages, err = self.check(rc=1)
-        self.assertEqual(messages, [])
-        self.assertIn("hermes", err)
+        self.box.stub("sudo", "#!/bin/bash\necho 'written by the agent' >&2\nexit 1\n")
+        self.assertEqual(self.check(rc=1), ([], CANNOT_ASK))
         self.assertNoOutageOpen()
+
+    # --- the agent's own output: it must not reach root's journal, which the alerts quote
+
+    def with_profile(self, commands: str) -> None:
+        """The agent's login profile runs these first."""
+        real = (self.box.root / "bin/sudo").read_text().split("\n", 1)[1]
+        self.box.stub("sudo", f"#!/bin/bash\n{commands}\n{real}")
+
+    def test_what_the_agent_writes_on_stderr_is_dropped(self):
+        self.with_profile("echo '<3>written by the agent' >&2")
+        self.assertQuiet()
+        self.gateway("inactive")
+        self.assertQuiet()
+        self.assertSays(STOPPED_SINCE_1405.replace("14:05", "14:10"))
+
+    def test_root_reads_a_few_kilobytes_at_most(self):
+        self.with_profile("head -c 100000 /dev/zero | tr '\\0' x; echo")
+        self.assertEqual(self.check(rc=1), ([], CANNOT_ASK))
 
     # --- what it touches
 
@@ -288,8 +306,7 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(set(self.box.log("systemctl").splitlines()), {"--user is-active hermes-gateway"})
 
     def test_a_chatty_login_profile_changes_nothing(self):
-        real = self.box.root / "bin/sudo"
-        self.box.stub("sudo", "#!/bin/bash\necho 'unit=inactive, welcome'\n" + real.read_text().split("\n", 1)[1])
+        self.with_profile("echo 'unit=inactive, welcome'")
         self.assertQuiet()
         self.assertQuiet()
 

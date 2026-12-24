@@ -12,8 +12,9 @@ as_agent() { sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" XDG_RUNTIME_DIR="/run/
              DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "$AGENT_USER")/bus" bash -lc "$1"; }
 
 # The agent owns the session and the file, so both are read as the agent, and root accepts
-# nothing but the words below.
-ANSWER="$(as_agent 'echo "unit=$(systemctl --user is-active hermes-gateway </dev/null)"; python3 -I -' <<'PY'
+# nothing but the words below: a few kilobytes at most, and no stderr, which would end up in
+# root's journal and in the alerts that quote it.
+ANSWER="$(as_agent 'echo "unit=$(systemctl --user is-active hermes-gateway </dev/null)"; python3 -I -' 2>/dev/null <<'PY' | head -c 4096
 import json, pathlib
 try:
     data = json.loads((pathlib.Path.home() / ".hermes/gateway_state.json").read_bytes())
