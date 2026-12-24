@@ -28,7 +28,7 @@ ssh root@<IP> 'cd /opt/hermes-vps && ./bootstrap.sh'
 ```
 
 Keep `AGENT_USER=hermes` and the path `/opt/hermes-vps`: `resource-guard.sh`, `health-digest.sh`,
-`notify.sh` and `hermes-bank-sync.service` have them written in. To update the box with `git pull`
+`gateway-watch.sh`, `notify.sh` and `hermes-bank-sync.service` have them written in. To update the box with `git pull`
 later, put a git clone there instead of this copy (see RESTORE.md).
 
 `bootstrap.sh` is idempotent. It installs packages, creates the admin user with your key and
@@ -533,7 +533,8 @@ systemctl list-timers | grep hermes-backup
    cannot cover. It is one `curl`: no model, no tokens.
 
 5. Do one **test restore** into a private directory before you trust it (the first commands of
-   *Restore everything* in RESTORE.md).
+   *Restore everything* in RESTORE.md). After that the quarterly drill does it for you, and a monthly
+   check reads the whole repository: both come with `install-ops.sh` (§11).
 
 > `RESTIC_PASSWORD` is the only key to the backup. Lose it and the data is gone forever.
 > Store it in your password manager, not only on the VPS.
@@ -694,14 +695,25 @@ main bot being reconfigured or revoked.
    just the script.
 
 What this covers: a failed system unit, with the last 8 journal lines, deduplicated to one message
-per unit per 5 minutes. What it does not cover: the gateway, a user service that systemd restarts
-and the 08:00 guard reports when it is down; and the VPS being dead, or the timer never firing —
-for that, have the backup ping an external heartbeat service on success and alert on silence.
+per unit per 5 minutes (per 6 hours for the gateway watch, which runs every 5 minutes). What it does
+not cover: the gateway, a user service, which has the watch below; and the VPS being dead, or the
+timer never firing — for that, have the backup ping an external heartbeat service on success and
+alert on silence.
 
-The guard, the weekly health digest and the quarterly restore drill are one installer:
+The checks are one installer: the gateway watch every 5 minutes, the daily guard, the weekly health
+digest, the monthly backup check and the quarterly restore drill.
 
 ```bash
 sudo bash /opt/hermes-vps/scripts/install-ops.sh
+```
+
+The gateway watch writes to the agent's own chat: one message when the gateway is stopped, or running
+but cut off from Telegram, for two checks in a row, and one when it is back. To see both, stop the
+gateway, wait for the message (up to ten minutes), then start it again:
+
+```bash
+sudo -iu <AGENT_USER> env XDG_RUNTIME_DIR=/run/user/$(id -u <AGENT_USER>) systemctl --user stop hermes-gateway
+sudo -iu <AGENT_USER> env XDG_RUNTIME_DIR=/run/user/$(id -u <AGENT_USER>) systemctl --user start hermes-gateway
 ```
 
 ## 12. Final checklist
@@ -720,7 +732,7 @@ sudo /opt/hermes-vps/scripts/doctor.sh
 - [ ] `hermes cron list` shows `morning-brief`, next run 07:00, last run `ok`
 - [ ] `hermes pairing list` shows only you
 - [ ] `restic snapshots` shows a snapshot; test restore succeeded
-- [ ] a failing unit produces a Telegram alert (section 11)
+- [ ] a failing unit produces a Telegram alert, and so does a gateway left stopped (section 11)
 - [ ] a statement PDF sent in chat imports, reconciles and renders a dashboard
 - [ ] `hermes-remind new --text "prova" --at "in 2m"` arrives, and `hermes-remind done <id>` clears it
 - [ ] `~/.hermes/.env`, `google_token.json`, `/etc/hermes-backup.env` are all `0600`

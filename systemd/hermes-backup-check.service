@@ -1,0 +1,14 @@
+[Unit]
+Description=Hermes backup check (reads the whole repository)
+Wants=network-online.target
+After=network-online.target
+OnFailure=hermes-alert@%n.service
+
+[Service]
+Type=oneshot
+# oneshot has no start timeout by default: a hang would never fail, so never alert.
+# Up to 15 minutes go to waiting for a running backup, the rest is a download of some 400 MB.
+TimeoutStartSec=1h
+ExecStart=/usr/local/sbin/hermes-backup-check
+Nice=10
+IOSchedulingClass=idle

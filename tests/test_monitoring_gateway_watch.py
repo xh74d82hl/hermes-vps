@@ -1,0 +1,298 @@
+"""gateway-watch.sh: one message when the gateway goes down, one when it is back, nothing else."""
+
+import datetime
+import json
+import os
+import shutil
+import unittest
+
+from monitoring.sandbox import Sandbox
+
+START = datetime.datetime(2030, 3, 5, 14, 5, tzinfo=datetime.timezone.utc)
+UP = {"gateway_state": "running", "platforms": {"telegram": {"state": "connected"}}}
+CUT_OFF = {"gateway_state": "running", "platforms": {"telegram": {"state": "retrying"}}}
+STOPPED_SINCE_1405 = ("Gateway fermo dalle 14:05 circa: il servizio non è attivo. "
+                      "Ti avviso quando riparte.")
+CUT_OFF_SINCE_1405 = ("Gateway scollegato da Telegram dalle 14:05 circa: il servizio è attivo ma non "
+                      "riceve messaggi. Ti avviso quando si ricollega.")
+
+
+class WatchTest(unittest.TestCase):
+    def setUp(self):
+        self.box = Sandbox()
+        self.addCleanup(self.box.close)
+        self.now = START
+        self.box.env["TZ"] = "UTC"
+        self.box.stub("id", "#!/bin/bash\necho 1001\n")
+        date = shutil.which("date")
+        self.box.stub("date", f'#!/bin/bash\ncase "$*" in *-d*) exec {date} "$@" ;; esac\n'
+                              f'exec {date} -d "@$T_NOW" "$@"\n')
+        self.box.stub("hermes-notify", '#!/bin/bash\n[ -z "${NOTIFY_RC:-}" ] || exit "$NOTIFY_RC"\n'
+                                       'cat >> "$LOG/notify"\n', "usr/local/sbin")
+        self.state = self.box.root / "var/lib/hermes-gateway-watch"
+        self.state.mkdir(parents=True)
+        self.script = self.box.script("gateway-watch.sh")
+        self.gateway()
+
+    # --- fixtures
+
+    def gateway(self, unit="active", file=UP) -> None:
+        """file: what gateway_state.json holds, as data, as raw text, or None for no file."""
+        self.box.stub("systemctl", f'#!/bin/bash\necho "$*" >> "$LOG/systemctl"\n{f"echo {unit}" if unit else ""}\n'
+                                   f'[ "{unit}" = active ]\n')
+        path = self.box.hermes / "gateway_state.json"
+        path.unlink(missing_ok=True)
+        if file is not None:
+            self.box.write("home/hermes/.hermes/gateway_state.json",
+                           file if isinstance(file, str) else json.dumps(file))
+
+    def check(self, minutes=5, rc=0, **env):
+        """One run of the timer, then the clock moves on. Returns (messages of this run, stderr)."""
+        (self.box.root / "log/notify").unlink(missing_ok=True)
+        run = self.box.run(self.script, T_NOW=str(int(self.now.timestamp())), **env)
+        self.now += datetime.timedelta(minutes=minutes)
+        self.assertEqual(run.returncode, rc, run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assertNotIn("Traceback", run.stderr)
+        return self.box.log("notify").splitlines(), run.stderr
+
+    def assertQuiet(self, **env):
+        self.assertEqual(self.check(**env), ([], ""))
+
+    def assertSays(self, message, **env):
+        self.assertEqual(self.check(**env), ([message], ""))
+
+    def assertNoOutageOpen(self):
+        self.assertEqual(list(self.state.iterdir()), [])
+
+    # --- the ordinary story
+
+    def test_healthy_gateway_is_silent(self):
+        for _ in range(3):
+            self.assertQuiet()
+        self.assertNoOutageOpen()
+
+    def test_one_message_down_and_one_back(self):
+        for file, down, back in (
+            (UP, STOPPED_SINCE_1405, "Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori "
+                                     "circa 25 min, dalle 14:05 alle 14:30."),
+            (CUT_OFF, CUT_OFF_SINCE_1405, "Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori "
+                                          "circa 25 min, dalle 14:05 alle 14:30."),
+        ):
+            with self.subTest(down):
+                self.now = START
+                self.gateway("active" if file is CUT_OFF else "inactive", file)
+                self.assertQuiet()
+                self.assertSays(down)
+                for _ in range(3):
+                    self.assertQuiet()
+                self.gateway()
+                self.assertSays(back)
+                self.assertQuiet()
+                self.assertNoOutageOpen()
+
+    def test_every_state_that_is_not_active_counts(self):
+        # An empty answer is a user manager that does not reply: nothing runs under it either.
+        for unit in ("inactive", "failed", "activating", "deactivating", "unknown", ""):
+            with self.subTest(unit):
+                self.now = START
+                self.gateway(unit)
+                self.assertQuiet()
+                self.assertSays(STOPPED_SINCE_1405)
+                self.gateway()
+                self.check()
+
+    def test_a_restart_or_a_short_reconnect_is_not_news(self):
+        for unit, file in (("inactive", UP), ("active", CUT_OFF)):
+            with self.subTest(unit):
+                for _ in range(2):
+                    self.gateway(unit, file)
+                    self.assertQuiet()
+                    self.gateway()
+                    self.assertQuiet()
+                self.assertNoOutageOpen()
+
+    def test_another_cause_during_the_same_outage_is_not_news(self):
+        self.gateway("active", CUT_OFF)
+        self.assertQuiet()
+        self.gateway("inactive")
+        self.assertSays(STOPPED_SINCE_1405)
+        self.gateway("active", CUT_OFF)
+        self.assertQuiet()
+
+    def test_a_single_bad_check_of_long_ago_is_not_the_first_of_two(self):
+        # The box was switched off right after it.
+        self.gateway("inactive")
+        self.assertQuiet(minutes=600)
+        self.assertQuiet()
+        self.assertSays("Gateway fermo dalle 00:05 circa: il servizio non è attivo. Ti avviso quando riparte.")
+
+    def test_long_outages_name_the_day(self):
+        self.gateway("inactive")
+        self.check()
+        self.check(minutes=26 * 60)
+        self.gateway()
+        self.assertSays("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 1 g 2 h, "
+                        "dalle 14:05 del 05/03 alle 16:10.")
+
+    # --- a file it cannot read
+
+    def test_unreadable_state_file_is_never_an_alert(self):
+        for name, file in {
+            "missing": None, "empty": "", "cut short": '{"platforms": {"tele', "not json": "running",
+            "a list": [], "a number": "7", "no platforms": {"gateway_state": "running"},
+            "platforms is a list": {"platforms": ["telegram"]}, "platforms is null": {"platforms": None},
+            "no telegram": {"platforms": {}}, "telegram is a word": {"platforms": {"telegram": "connected"}},
+            "no state": {"platforms": {"telegram": {}}}, "state is null": {"platforms": {"telegram": {"state": None}}},
+            "state is an object": {"platforms": {"telegram": {"state": {"connected": False}}}},
+            "nested too deeply": "[" * 100000,
+        }.items():
+            with self.subTest(name):
+                self.gateway("active", file)
+                for _ in range(3):
+                    messages, err = self.check()
+                    self.assertEqual(messages, [])
+                    self.assertEqual(len(err.splitlines()), 1, err)
+                self.assertNoOutageOpen()
+
+    @unittest.skipIf(os.getuid() == 0, "root reads every file")
+    def test_state_file_without_permission(self):
+        (self.box.hermes / "gateway_state.json").chmod(0)
+        self.assertEqual(self.check()[0], [])
+
+    def test_unreadable_file_between_two_bad_checks_breaks_the_row(self):
+        for unit, file in (("inactive", UP), ("active", None), ("inactive", UP)):
+            self.gateway(unit, file)
+            self.assertEqual(self.check()[0], [])
+
+    def test_a_stopped_gateway_does_not_need_the_file(self):
+        self.gateway("inactive", None)
+        self.assertQuiet()
+        self.assertSays(STOPPED_SINCE_1405)
+
+    def test_running_again_with_an_unreadable_file(self):
+        # Hermes was updated and writes another shape: the outage must still end, or the next one is silent.
+        self.gateway("inactive")
+        self.check()
+        self.check()
+        self.gateway("active", {})
+        self.assertEqual(self.check()[0], [
+            "Gateway di nuovo attivo, ma non riesco a leggere se è collegato a Telegram: è rimasto fuori "
+            "circa 10 min, dalle 14:05 alle 14:15."])
+        self.assertNoOutageOpen()
+
+    def test_cut_off_from_telegram_is_not_over_until_the_file_says_so(self):
+        self.gateway("active", CUT_OFF)
+        self.check()
+        self.assertSays(CUT_OFF_SINCE_1405)
+        self.gateway("active", None)
+        self.assertEqual(self.check()[0], [])
+        self.gateway()
+        self.assertEqual(self.check()[0], ["Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori "
+                                           "circa 15 min, dalle 14:05 alle 14:20."])
+
+    # --- when something of its own fails
+
+    def test_failed_alert_is_retried(self):
+        self.gateway("inactive")
+        self.assertQuiet()
+        for _ in range(2):
+            messages, err = self.check(rc=1, NOTIFY_RC="22")
+            self.assertEqual(messages, [])
+            self.assertIn(STOPPED_SINCE_1405, err)  # the failure alert quotes the journal
+        self.assertSays(STOPPED_SINCE_1405)
+        self.assertQuiet()
+
+    def test_failed_all_clear_is_retried_with_the_same_times(self):
+        self.gateway("inactive")
+        self.check()
+        self.check()
+        self.gateway()
+        back = ("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 10 min, "
+                "dalle 14:05 alle 14:15.")
+        for _ in range(2):
+            self.assertIn(back, self.check(rc=1, NOTIFY_RC="22")[1])
+        self.assertSays(back)
+        self.assertQuiet()
+
+    def test_outage_nobody_heard_of_is_told_when_it_is_over(self):
+        # No network: neither the gateway nor the message gets through until it is back.
+        self.gateway("active", CUT_OFF)
+        self.check()
+        self.check(rc=1, NOTIFY_RC="6")
+        self.gateway()
+        self.assertSays("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 10 min, "
+                        "dalle 14:05 alle 14:15.")
+
+    def test_down_again_before_the_all_clear_got_through(self):
+        self.gateway("inactive")
+        self.check()
+        self.assertSays(STOPPED_SINCE_1405)
+        self.gateway()
+        self.check(rc=1, NOTIFY_RC="22")
+        self.gateway("inactive")
+        self.assertQuiet()  # as far as the owner knows, it never came back
+        self.gateway()
+        self.assertSays("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 20 min, "
+                        "dalle 14:05 alle 14:25.")
+
+    @unittest.skipIf(os.getuid() == 0, "root writes everywhere")
+    def test_nothing_is_sent_when_it_cannot_be_recorded(self):
+        # Otherwise a full disk would repeat the message every five minutes.
+        self.gateway("inactive")
+        self.check()
+        for unit in ("inactive", "active"):
+            with self.subTest(unit):
+                self.gateway(unit)
+                self.state.chmod(0o500)
+                messages, err = self.check(rc=1)
+                self.assertEqual(messages, [])
+                self.assertIn("cannot write", err)
+                self.state.chmod(0o700)
+                self.gateway("inactive")
+                self.check()
+
+    def test_damaged_state_starts_over(self):
+        for text in ("", "garbage\n", "2 x 1 0 stopped\n", "2 1 1\n"):
+            with self.subTest(text):
+                self.now = START
+                (self.state / "outage").write_text(text)
+                self.gateway("inactive")
+                self.assertEqual(self.check()[0], [])
+                self.assertSays(STOPPED_SINCE_1405)
+                self.gateway()
+                self.check()
+
+    def test_agent_session_that_cannot_be_asked_is_a_failure(self):
+        self.box.stub("sudo", "#!/bin/bash\nexit 1\n")
+        messages, err = self.check(rc=1)
+        self.assertEqual(messages, [])
+        self.assertIn("hermes", err)
+        self.assertNoOutageOpen()
+
+    # --- what it touches
+
+    def test_only_the_agent_opens_its_file(self):
+        python = shutil.which("python3")
+        self.box.stub("python3", f'#!/bin/bash\necho "${{AS:-root}}" >> "$LOG/python3"\nexec {python} "$@"\n')
+        self.box.stub("sudo", '#!/bin/bash\n[ "$1" = -u ] || exit 9\nexport AS="$2"\nshift 2\n'
+                              'args=(); for a in "$@"; do [ "$a" = -lc ] && a=-c; args+=("$a"); done\n'
+                              'exec "${args[@]}"\n')
+        self.assertQuiet()
+        self.assertEqual(self.box.log("python3"), "hermes\n")
+
+    def test_it_only_looks(self):
+        self.gateway("inactive")
+        self.check()
+        self.check()
+        self.assertEqual(set(self.box.log("systemctl").splitlines()), {"--user is-active hermes-gateway"})
+
+    def test_a_chatty_login_profile_changes_nothing(self):
+        real = self.box.root / "bin/sudo"
+        self.box.stub("sudo", "#!/bin/bash\necho 'unit=inactive, welcome'\n" + real.read_text().split("\n", 1)[1])
+        self.assertQuiet()
+        self.assertQuiet()
+
+
+if __name__ == "__main__":
+    unittest.main()

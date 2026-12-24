@@ -27,14 +27,17 @@ if [ -z "${ALERT_BOT_TOKEN:-}" ] || [ -z "${ALERT_CHAT_ID:-}" ]; then
 fi
 
 # One alert per unit per 5 minutes: a failing unit that systemd restarts in a loop
-# must not become a message loop.
+# must not become a message loop. The gateway watch starts every 5 minutes by itself, so that
+# window would let every run of a lasting fault through: it gets six hours.
+WINDOW=300
+[ "$UNIT" != hermes-gateway-watch.service ] || WINDOW=21600
 STAMP="$STATE_DIR/hermes-alert.$(printf '%s' "$UNIT" | tr -c 'A-Za-z0-9_.-' '_')"
 NOW="$(date +%s)"
 if [ -f "$STAMP" ]; then
   LAST="$(cat "$STAMP" 2>/dev/null || echo 0)"
   case "$LAST" in ''|*[!0-9]*) LAST=0 ;; esac
-  if [ $((NOW - LAST)) -lt 300 ]; then
-    log "suppressed: an alert for $UNIT was sent less than 5 minutes ago"
+  if [ $((NOW - LAST)) -lt "$WINDOW" ]; then
+    log "suppressed: an alert for $UNIT was sent less than $((WINDOW / 60)) minutes ago"
     exit 0
   fi
 fi

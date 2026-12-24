@@ -16,7 +16,7 @@ AGENT = "agentx"  # no such user, so a path that escapes the sandbox cannot be w
 HOME = f"/home/{AGENT}"
 SKILLS = f"{HOME}/.hermes/skills/productivity"
 UNITS = "/etc/systemd/system"
-TIMERS = [f"hermes-{t}.timer" for t in ("backup", "bank-sync", "health", "guard", "drill")]
+TIMERS = [f"hermes-{t}.timer" for t in ("backup", "bank-sync", "health", "guard", "drill", "gateway-watch", "backup-check")]
 ALL_INSTALLERS = ["bootstrap", "setup-backup", "install-alerts", "install-ops", "install-reminders",
                   "install-finance", "install-google"]
 
@@ -70,10 +70,17 @@ BOX_AS=agent exec "$@"
 }
 
 
+def real(tool):
+    """The GNU tool, as on the Debian box. Ubuntu keeps it as gnu<tool>: its default `install -T` is
+    another program, and refuses to replace a link to a directory."""
+    return shutil.which(f"gnu{tool}") or shutil.which(tool)
+
+
 class Box:
     def __init__(self, test):
         if os.geteuid() == 0:  # file permissions are the last line of the sandbox
             test.skipTest("run the installer tests as an ordinary user")
+        test.addCleanup(os.umask, os.umask(0o022))  # root's on the box: the installed modes depend on it
         tmp = tempfile.TemporaryDirectory(prefix="hermes-box-")
         test.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name).resolve()
@@ -89,10 +96,10 @@ class Box:
         (self.dir / "backup-credentials").touch()
         self.rewrite("scripts/setup-backup.sh", {"/etc/hermes-backup.env": f"{self.dir}/backup-credentials"})
         for tool in TOOLS:
-            (self.bin / tool).symlink_to(shutil.which(tool))
+            (self.bin / tool).symlink_to(real(tool))
         for name, body in {**{s: LOG for s in SILENT}, **STUBS}.items():
-            for real in ("install", "stat"):
-                body = body.replace(f"@{real.upper()}@", shutil.which(real))
+            for tool in ("install", "stat"):
+                body = body.replace(f"@{tool.upper()}@", real(tool))
             self.script(self.bin / name, body.replace("@AGENT@", AGENT))
 
     @staticmethod

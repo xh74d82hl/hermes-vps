@@ -1,0 +1,10 @@
+[Unit]
+Description=Monthly Hermes backup check
+
+[Timer]
+# An hour after the nightly backup, and never on the day of the quarterly drill.
+OnCalendar=*-*-15 04:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target
