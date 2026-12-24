@@ -660,7 +660,7 @@ class NameRulesTest(LedgerCase):
         for category, names in {
                 "Spesa": ["Conad City", "Coop", "Unicoop Prova", "Ipercoop", "Iper", "In's Mercato",
                           "INS 0123", "Aldi", "ALDI1234", "Sigma", "Todis", "Sisa", "Cecchi",
-                          "Penny Market", "Pam Local", "Pim", "Bennet", "Famila"],
+                          "Penny Market", "Pam Local", "Pim", "Bennet", "Famila", "Tigros"],
                 "Trasporti": ["Eni Station", "ENI4567", "Esso", "ESSO 1234", "Q8 Easy", "Q8easy",
                               "IP", "Api", "Tamoil", "Italo", "Uber *Trip", "Atac", "Radiotaxi"],
                 "Abbigliamento": ["Zara", "H&M", "HM", "Mango", "Temu.com", "Shein"],
@@ -685,7 +685,8 @@ class PolicyTest(LedgerCase):
             "Bar e ristoranti": ["Bar Prova"],
             "Spesa": ["Conad", "Lidl"], "Trasporti": ["Eni", "Trenitalia"],
             "Abbonamenti": ["Netflix"], "Abbigliamento": ["Zara"],
-            "Casa e arredamento": ["Ikea"], "Elettronica": ["Unieuro"],
+            "Casa e arredamento": ["Ikea", "Brico Prova", "Fai da te Prova"],
+            "Elettronica": ["Unieuro"],
             # no evidence, no category
             "Da classificare": ["Bottega Prova"]}
         self.new_db()
@@ -700,6 +701,12 @@ class PolicyTest(LedgerCase):
         self.stmt_row("a", "conto", "2030-01-05", -1.0, "Bottega Prova")
         for code, category in {"47.26": "Smoking", "47.26.00": "Smoking", "47.11": "Spesa",
                                "47.21": "Spesa", "47.29": "Spesa", "47.19": "Shopping",
+                               # a shop with a category of its own, then the rest of its group
+                               "47.30": "Trasporti", "47.41": "Elettronica", "47.43.00": "Elettronica",
+                               "47.54": "Elettronica", "47.59.10": "Casa e arredamento",
+                               "47.52": "Shopping", "47.5": "Shopping",
+                               "47.71.10": "Abbigliamento", "47.72": "Abbigliamento",
+                               "47.73": "Salute", "47.78": "Shopping", "47.7": "Shopping",
                                "56.30": "Bar e ristoranti"}.items():
             with self.subTest(code):
                 self.ok("classify", "--key", "bottega prova", "--ateco", code)
