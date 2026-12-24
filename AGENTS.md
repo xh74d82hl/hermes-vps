@@ -86,6 +86,40 @@ Never write into the clone by hand: a dirty clone stops the next pull.
 - **A pending reboot** (unattended upgrades) shows up as a `WARN` in `doctor.sh`, so in the Sunday
   digest too. It is not a failure: pick a quiet moment and reboot.
 
+## Updating Hermes
+
+By hand, and ask first: the gateway stops meanwhile. `updates.pre_update_backup` is off, so Hermes
+keeps no copy of its own. Before a big jump, make one; as the admin:
+
+```bash
+as_agent() { echo "$1" | sudo -n -iu hermes env HOME=/home/hermes XDG_RUNTIME_DIR=/run/user/1001 \
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus bash -l -s; }
+
+# a snapshot, then a full private copy with the gateway stopped
+sudo -n systemctl start hermes-backup.service
+as_agent 'systemctl --user stop hermes-gateway'
+B="$(sudo -n mktemp -d /var/backups/hermes-pre-update.XXXXXX)"; echo "$B"
+sudo -n rsync -aHR /home/hermes/./.hermes /home/hermes/./.local/bin \
+  /home/hermes/./.config/systemd/user "$B/"
+
+as_agent 'hermes --version; hermes update --yes --no-gateway-restart; hermes --version'
+as_agent 'systemctl --user start hermes-gateway'
+
+# the update drops edge-tts from the agent's Python: put it back, then check everything
+sudo -n bash /opt/hermes-vps/scripts/install-voice.sh
+sudo -n bash /opt/hermes-vps/scripts/verify-deploy.sh
+sudo -n bash /opt/hermes-vps/scripts/doctor.sh
+as_agent 'hermes cron doctor; hermes-remind list'
+```
+
+- **`hermes update` exits 0 even when it applied nothing**: it gives up when GitHub takes more than
+  60 s to answer. Only `hermes --version` tells; if it did not change, run the update again.
+- The copy holds every token: delete it (`sudo rm -rf "$B"`) after a few quiet days.
+- An update can add default plugins (qqbot, weixin, the mobile connector). Once removed with
+  `hermes plugins remove`, they stay away.
+- At start Hermes warns that SSH password login is enabled. It is a false alarm as long as
+  `sudo sshd -T` says `passwordauthentication no`, which `doctor.sh` checks.
+
 ## Message formats and the metrics behind them
 
 These are deliberate; reverting them has bitten us.
