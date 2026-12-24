@@ -69,8 +69,9 @@ class Sandbox:
         self.stub("hermes-notify", '#!/bin/bash\ncat >> "$LOG/notify"\n', "usr/local/sbin")
 
     def close(self) -> None:
-        for d, _, _ in os.walk(self.root):
-            os.chmod(d, 0o700)
+        for parent, dirs, _ in os.walk(self.root):
+            for d in dirs:  # a test may have locked one
+                os.chmod(os.path.join(parent, d), 0o700)
         shutil.rmtree(self.root)
 
     def rewrite(self, text: str) -> str:
