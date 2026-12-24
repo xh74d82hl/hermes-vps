@@ -564,13 +564,8 @@ finance-ledger enrich --limit 15    # pending + web evidence, one payload for th
 finance-ledger known                # export what is already decided
 ```
 
-The dashboard is a local file, served on demand over a tunnel, never exposed:
-
-```bash
-ssh -L 8099:127.0.0.1:8099 agent
-sudo -u hermes env HOME=/home/hermes finance-ledger serve
-# http://127.0.0.1:8099/dashboard.html
-```
+The dashboard is a local file, never exposed: the agent attaches `dashboard.html` in chat, or you copy it:
+`ssh agent 'sudo -n cat /home/hermes/.hermes/finance/dashboard.html' > dashboard.html`
 
 **Merchant research needs a search key.** Brave's free tier is gone; Tavily gives 1.000
 credits a month without a card. Put `TAVILY_API_KEY=` in `/home/<agent>/.hermes/.env`.

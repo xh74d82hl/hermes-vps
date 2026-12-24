@@ -129,18 +129,8 @@ attach that file. The path is in the `dashboard` field of the JSON.
 
 ## Guardare i dati quando servono
 
-The dashboard is a file, not a service. **`serve` does not start at the moment** (it stops
-with an error): until it is fixed, attach the file in chat. To browse it on demand:
-
-```bash
-# on the laptop
-ssh -L 8099:127.0.0.1:8099 agent
-# on the VPS
-sudo -u hermes env HOME=/home/hermes finance-ledger serve
-# then open http://127.0.0.1:8099/dashboard.html
-```
-
-Never bind it to 0.0.0.0 and never expose the port.
+The dashboard is a file, not a service: attach `~/.hermes/finance/dashboard.html` in chat.
+Never put that folder on a port: it also holds `finance.db`.
 
 ## What the numbers mean
 
