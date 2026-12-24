@@ -26,7 +26,10 @@ class DigestTest(unittest.TestCase):
         # MemoryCurrent counts file cache as well: 5 GB here, so using it would raise an alarm.
         self.box.stub("systemctl", f'#!/bin/bash\ncase "$*" in *MainPID*) echo {pid} ;; '
                                    "*MemoryCurrent*) echo 5368709120 ;; "
-                                   "*ActiveState*) echo active ;; esac\n")
+                                   "*ActiveState*) echo active ;; "
+                                   "'list-timers hermes-backup.timer '*) printf 'NEXT\nFri 2030-01-04 03:33:00 x\n' ;; "
+                                   "'list-timers hermes-backup-check.timer '*) "
+                                   "printf 'NEXT\nTue 2030-01-15 04:30:00 x\n' ;; esac\n")
 
     def digest(self, **env) -> list[str]:
         (self.box.root / "log/notify").unlink(missing_ok=True)
@@ -37,6 +40,11 @@ class DigestTest(unittest.TestCase):
         lines = self.digest()
         self.assertEqual(lines[0], "Salute Hermes: ok")
         self.assertIn("doctor: tutto ok", lines)
+
+    def test_next_backup_and_next_full_check(self):
+        lines = self.digest()
+        self.assertIn("backup: prossimo giro Fri 2030-01-04 03:33:00", lines)
+        self.assertIn("backup: prossima lettura completa Tue 2030-01-15 04:30:00", lines)
 
     def test_doctor_missing(self):
         (self.box.root / "opt/hermes-vps/scripts/doctor.sh").unlink()

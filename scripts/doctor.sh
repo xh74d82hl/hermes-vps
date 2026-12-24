@@ -208,7 +208,7 @@ fi
 
 head_ "Backups"
 TIMERS="$(systemctl list-timers --all 2>/dev/null || true)"
-case "$TIMERS" in *hermes-backup*)
+case "$TIMERS" in *hermes-backup.timer*)  # with .timer: hermes-backup-check is another job
   ok "hermes-backup.timer installed"
   systemctl is-enabled hermes-backup.timer >/dev/null 2>&1 && ok "timer enabled" || warn "timer not enabled"
   [ -f /etc/hermes-backup.env ] && [ "$(stat -c '%a' /etc/hermes-backup.env)" = 600 ] \
@@ -239,6 +239,7 @@ print(int((datetime.datetime.now(datetime.timezone.utc) - t).total_seconds() // 
          else bad "latest snapshot ${AGE_H}h old (expected under 36h)"; fi ;;
     esac
   fi
+  job hermes-backup-check install-ops.sh
 ;;
   *) warn "no backup timer (run scripts/setup-backup.sh)" ;;
 esac

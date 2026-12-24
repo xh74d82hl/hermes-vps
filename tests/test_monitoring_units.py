@@ -9,7 +9,7 @@ class JobUnitsTest(unittest.TestCase):
     def setUp(self):
         self.units = {p.name: p.read_text(encoding="utf-8")
                       for p in sorted((REPO / "systemd").glob("hermes-*.service")) if "@" not in p.name}
-        self.assertGreaterEqual(len(self.units), 6)
+        self.assertGreaterEqual(len(self.units), 7)
 
     def test_every_job_has_a_start_timeout(self):
         # A oneshot unit without one can hang forever, and a hang never alerts.

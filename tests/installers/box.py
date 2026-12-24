@@ -16,7 +16,7 @@ AGENT = "agentx"  # no such user, so a path that escapes the sandbox cannot be w
 HOME = f"/home/{AGENT}"
 SKILLS = f"{HOME}/.hermes/skills/productivity"
 UNITS = "/etc/systemd/system"
-TIMERS = [f"hermes-{t}.timer" for t in ("backup", "bank-sync", "health", "guard", "drill", "gateway-watch")]
+TIMERS = [f"hermes-{t}.timer" for t in ("backup", "bank-sync", "health", "guard", "drill", "gateway-watch", "backup-check")]
 ALL_INSTALLERS = ["bootstrap", "setup-backup", "install-alerts", "install-ops", "install-reminders",
                   "install-finance", "install-google"]
 

@@ -46,7 +46,7 @@ case "$*" in
   *fail2ban*is-active*|*is-active*fail2ban*) exit "${{F2B_RC:-0}}" ;;
   *is-active*) echo active ;;
   *fail2ban*) echo "${{F2B_TS-@{self.started}}}" ;;
-  *list-timers*) echo hermes-backup.timer ;;
+  *list-timers*) echo "${{TIMERS-hermes-backup.timer}}" ;;
 esac
 """
         box.stub("systemctl", systemctl)
@@ -232,6 +232,17 @@ esac
         out = self.doctor(DISABLED="hermes-gateway-watch.timer")
         self.assertIn("  WARN  hermes-gateway-watch.timer not enabled (run scripts/install-ops.sh)", out)
         self.assertOneFail("last hermes-gateway-watch run failed", FAILED="hermes-gateway-watch.service")
+
+    def test_backup_check(self):
+        self.assertIn("  OK    hermes-backup-check.timer enabled", self.doctor())
+        out = self.doctor(DISABLED="hermes-backup-check.timer")
+        self.assertIn("  WARN  hermes-backup-check.timer not enabled (run scripts/install-ops.sh)", out)
+        self.assertOneFail("last hermes-backup-check run failed", FAILED="hermes-backup-check.service")
+
+    def test_the_check_timer_is_not_mistaken_for_the_backup(self):
+        out = self.doctor(TIMERS="hermes-backup-check.timer")
+        self.assertIn("  WARN  no backup timer", out)
+        self.assertNotIn("hermes-backup.timer installed", out)
 
     def test_reminder_without_a_job(self):
         self.reminders(("r-1", 60, "pending"), ("r-2", 60, "pending"), jobs=("remind:r-2", "brief"))

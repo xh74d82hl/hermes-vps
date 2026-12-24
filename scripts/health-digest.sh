@@ -63,7 +63,7 @@ else
   add "cron: nessun problema"
 fi
 
-# --- backup: age of the newest snapshot and next scheduled run
+# --- backup: age of the newest snapshot, next scheduled run, next check of all the data
 if [ -r "$ENVF" ] && command -v restic >/dev/null 2>&1; then
   AGE="$(set -a; . "$ENVF"; set +a; HOME=/root restic snapshots --latest 1 --json 2>/dev/null | python3 -c '
 import sys, json, datetime
@@ -78,8 +78,11 @@ print(int((datetime.datetime.now(datetime.timezone.utc) - t).total_seconds() // 
     *) if [ "$AGE" -le 36 ]; then add "backup: ultimo snapshot ${AGE}h fa"
        else add "backup: ultimo snapshot ${AGE}h fa, troppo vecchio"; fail=$((fail+1)); fi ;;
   esac
-  NEXT="$(systemctl list-timers hermes-backup.timer --no-pager 2>/dev/null | sed -n '2p' | awk '{print $1, $2, $3}')"
+  next_run() { systemctl list-timers "$1" --no-pager 2>/dev/null | sed -n '2p' | awk '{print $1, $2, $3}'; }
+  NEXT="$(next_run hermes-backup.timer)"
   [ -n "$NEXT" ] && add "backup: prossimo giro $NEXT"
+  NEXT="$(next_run hermes-backup-check.timer)"
+  [ -n "$NEXT" ] && add "backup: prossima lettura completa $NEXT"
 else
   add "backup: configurazione non leggibile"; warn=$((warn+1))
 fi

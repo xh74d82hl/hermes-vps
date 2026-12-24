@@ -14,8 +14,8 @@ EXPECTED = {
     },
     "install-ops": {
         **{f"{SBIN}/hermes-{n}": 0o700 for n in ("notify", "health-digest", "resource-guard", "restore-drill",
-                                                 "gateway-watch")},
-        **{f"{UNITS}/hermes-{n}.{k}": 0o644 for n in ("health", "guard", "drill", "gateway-watch")
+                                                 "gateway-watch", "backup-check")},
+        **{f"{UNITS}/hermes-{n}.{k}": 0o644 for n in ("health", "guard", "drill", "gateway-watch", "backup-check")
            for k in ("service", "timer")},
     },
     "install-reminders": {
@@ -144,7 +144,7 @@ class WithoutDestdir(unittest.TestCase):
         timers = {
             "install-alerts": None,
             "install-ops": "systemctl enable --now hermes-health.timer hermes-guard.timer hermes-drill.timer"
-                           " hermes-gateway-watch.timer",
+                           " hermes-gateway-watch.timer hermes-backup-check.timer",
             "install-reminders": None,
             "install-finance": "systemctl enable --now hermes-bank-sync.timer",
             "install-google": None,
