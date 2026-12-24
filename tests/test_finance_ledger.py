@@ -226,5 +226,81 @@ class QueryTest(LedgerCase):
         self.assertEqual(self.dump("fact_stmt", "merchant"), before)
 
 
+class HealthyMonth(LedgerCase):
+    """January: conto 100 -> 270, deposito 500 -> 520, and a bank that agrees.
+
+    conto   +250 salary, -50 groceries, -30 shoes                 = closing 270
+            -5 on the last day after the close, -20 in February   = balance 245
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.new_db()
+        self.statement("2030-01-01", "2030-01-31", {"conto": (100, 270), "deposito": (500, 520)})
+        self.stmt_row("s1", "conto", "2030-01-05", 250.0, "Ditta Prova", bucket="income")
+        self.stmt_row("s2", "conto", "2030-01-12", -50.0)
+        self.stmt_row("s3", "conto", "2030-01-20", -30.0, "Calzature Prova")
+        self.stmt_row("s4", "deposito", "2030-01-31", 20.0, "Interessi", bucket="internal")
+        self.feed_row("f2", "conto", "2030-01-12", -50.0)          # twin of s2
+        self.feed_row("f5", "conto", "2030-01-31", -5.0, "Bar Prova")
+        self.feed_row("f6", "conto", "2030-02-10", -20.0, "Libri Prova")
+        self.account("CACC", 245.0)
+        self.account("SVGS", 520.0, "derivato: chiusura 2030-01-31 + movimenti successivi")
+
+    def assertDiffers(self, *expected):
+        out = self.ok("check")
+        self.assertIn("archivio: differenza", out)
+        self.assertNotIn("archivio: quadra", out)
+        for text in expected:
+            self.assertIn(text, out)
+
+
+class CheckTest(HealthyMonth):
+    def test_a_healthy_month_still_says_quadra(self):
+        out = self.ok("check")
+        self.assertIn("estratto: quadra", out)
+        self.assertIn("archivio: quadra", out)
+        self.assertIn("conto: saldo verificato dalla catena (245.00)", out)
+        self.assertNotIn("differenza", out)
+
+    def test_a_row_lost_inside_the_period_shows_with_its_exact_amount(self):
+        self.sql("DELETE FROM fact_stmt WHERE id='s3:conto'")
+        self.assertDiffers("conto", "differenza +30.00")
+
+    def test_a_bogus_feed_row_inside_the_period_shows(self):
+        self.feed_row("f9", "conto", "2030-01-15", -7.25, "Riga Inesistente")
+        self.assertDiffers("conto", "differenza -7.25")
+
+    def test_a_product_the_bank_does_not_report_is_checked_too(self):
+        self.sql("DELETE FROM fact_stmt WHERE id='s4:deposito'")
+        self.assertDiffers("deposito", "differenza -20.00")
+
+    def test_a_wrong_balance_still_shows(self):
+        self.sql("UPDATE account SET balance=200 WHERE kind='CACC'")
+        self.assertDiffers("conto: catena 245.00 contro saldo 200.00")
+
+    def test_a_derived_balance_never_verifies_itself(self):
+        lines = [l for l in self.ok("check").splitlines() if "deposito" in l]
+        self.assertTrue(any("non verificabile" in l for l in lines), lines)
+        self.assertFalse(any("verificato" in l for l in lines), lines)
+
+    def test_a_missing_balance_is_not_verifiable(self):
+        self.sql("UPDATE account SET balance=NULL WHERE kind='CACC'")
+        out = self.ok("check")
+        self.assertIn("conto: non verificabile", out)
+        self.assertNotIn("saldo verificato", out)
+
+    def test_a_product_missing_from_the_summary_is_named(self):
+        self.feed_row("f8", "pocket", "2030-01-18", 3.0, "Pocket", bucket="internal")
+        self.assertIn("pocket: non verificabile, assente dal riepilogo", self.ok("check"))
+
+    def test_a_balance_older_than_the_movements_is_not_verifiable(self):
+        # what a failed balance call leaves behind: yesterday's balance, today's rows
+        self.sql("UPDATE account SET updated_at='2030-02-03T08:30:00+01:00' WHERE kind='CACC'")
+        out = self.ok("check")
+        self.assertIn("conto: non verificabile, saldo del 2030-02-03", out)
+        self.assertIn("archivio: quadra", out)
+
+
 if __name__ == "__main__":
     unittest.main()

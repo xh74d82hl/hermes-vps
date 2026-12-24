@@ -1062,6 +1062,45 @@ def detect(path: Path) -> dict:
     return {"type": "document", "chars": len(text), "preview": preview}
 
 
+def chain_check(conn: sqlite3.Connection, expected: dict, end: str) -> dict:
+    """Statement closing + later movements, against the balance the bank itself reports.
+
+    A balance that was derived from this same chain, never arrived, or is older than the
+    movements confirms nothing: that product is "non verificabile", not a pass.
+    """
+    accounts = {EB_PRODUCT.get(r["kind"]): r for r in conn.execute(
+        "SELECT kind, balance, balance_source, updated_at FROM account ORDER BY updated_at")}
+    out = {"chains": {}, "compared": 0, "problems": [], "notes": []}
+    for product, exp in expected.items():
+        if product == "totale" or exp.get("closing") is None:
+            continue
+        # a feed row dated on the last day with no statement twin came after the close
+        moved = conn.execute(
+            "SELECT COALESCE(SUM(amount),0) FROM txn WHERE product=? AND bucket<>'duplicate'"
+            " AND (date > ? OR (date = ? AND statement_id='bank'))",
+            (product, end, end)).fetchone()[0]
+        chain = out["chains"][product] = round(float(exp["closing"]) + moved, 2)
+        newest = conn.execute("SELECT MAX(date) FROM txn WHERE product=?",
+                              (product,)).fetchone()[0] or ""
+        account = accounts.get(product)
+        if account is None or account["balance"] is None:
+            why = "saldo non disponibile"
+        elif (account["balance_source"] or "").startswith("derivato"):
+            why = "saldo derivato da questa stessa catena"
+        elif account["updated_at"] and account["updated_at"][:10] < newest:
+            why = f"saldo del {account['updated_at'][:10]}, movimenti fino al {newest}"
+        else:
+            out["compared"] += 1
+            if abs(chain - float(account["balance"])) > 0.02:
+                out["problems"].append(
+                    f"{product}: catena {chain:.2f} contro saldo {float(account['balance']):.2f}")
+            else:
+                out["notes"].append(f"{product}: saldo verificato dalla catena ({chain:.2f})")
+            continue
+        out["notes"].append(f"{product}: non verificabile, {why} (catena {chain:.2f})")
+    return out
+
+
 def archive_check(conn: sqlite3.Connection, stmt: dict) -> dict:
     """Level 2: does the database hold exactly this statement for its own period?
 
@@ -1077,45 +1116,44 @@ def archive_check(conn: sqlite3.Connection, stmt: dict) -> dict:
         return {"known": False, "problems": ["riepilogo illeggibile"]}
 
     actual: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
+    net: dict[str, float] = defaultdict(float)
     for r in conn.execute(
-            "SELECT product, amount FROM txn WHERE date BETWEEN ? AND ? AND bucket<>'duplicate'",
+            "SELECT product, amount, date, statement_id FROM txn"
+            " WHERE date BETWEEN ? AND ? AND bucket<>'duplicate'",
             (stmt["period_start"], stmt["period_end"])):
+        # a feed row dated on the last statement day may have come after the close
+        if r["statement_id"] != "bank" or r["date"] != stmt["period_end"]:
+            net[r["product"]] += r["amount"]
         if r["amount"] < 0:
             actual[r["product"]][0] += -r["amount"]
         else:
             actual[r["product"]][1] += r["amount"]
 
+    absent = [f"{p}: non verificabile, assente dal riepilogo dell'estratto"
+              for p in sorted(set(actual) - set(expected))]
+
     # con il feed bancario attivo i totali per prodotto non sono confrontabili: lo stesso
     # trasferimento interno compare una volta nell'estratto e una nel feed, con date e
-    # nomi diversi. Il giudice diventa la catena dei saldi.
+    # nomi diversi. Il giudice diventa la catena dei saldi: dentro il periodo il netto delle
+    # righe deve fare chiusura - apertura, dopo la chiusura deve portare al saldo del conto.
     bank_rows = conn.execute(
         "SELECT COUNT(*) FROM txn WHERE statement_id='bank' AND bucket<>'duplicate'"
         " AND date BETWEEN ? AND ?", (stmt["period_start"], stmt["period_end"])).fetchone()[0]
     if bank_rows:
-        balances = {r["kind"]: r["balance"] for r in conn.execute(
-            "SELECT kind, balance FROM account")}
-        checks, notes = [], []
+        checks = []
         for product, exp in expected.items():
-            if product == "totale" or exp.get("closing") is None:
+            if product == "totale" or None in (exp.get("opening"), exp.get("closing")):
                 continue
-            moved = conn.execute(
-                "SELECT COALESCE(SUM(amount),0) FROM txn WHERE product=? AND bucket<>'duplicate'"
-                " AND (date > ? OR (date = ? AND statement_id='bank'))",
-                (product, stmt["period_end"], stmt["period_end"])).fetchone()[0]
-            chain = round(float(exp["closing"]) + moved, 2)
-            actual = balances.get("CACC" if product == "conto" else
-                                  "SVGS" if product == "deposito" else "", None)
-            if actual is None:
-                notes.append(f"{product}: catena {chain:.2f}, saldo non disponibile")
-                continue
-            if abs(chain - float(actual)) > 0.02:
-                checks.append(f"{product}: catena {chain:.2f} contro saldo {float(actual):.2f}")
-            else:
-                notes.append(f"{product}: saldo verificato dalla catena ({chain:.2f})")
-        return {"known": True, "ok": not checks, "problems": checks, "notes": notes,
-                "basis": "saldo"}
+            moved, due = net[product], float(exp["closing"]) - float(exp["opening"])
+            if abs(moved - due) > 0.02:
+                checks.append(f"{product}: righe del periodo {moved:+.2f}, l'estratto dice "
+                              f"{due:+.2f}, differenza {moved - due:+.2f}")
+        chain = chain_check(conn, expected, stmt["period_end"])
+        checks += chain["problems"]
+        return {"known": True, "ok": not checks, "problems": checks,
+                "notes": chain["notes"] + absent, "basis": "saldo"}
 
-    problems, notes = [], []
+    problems, notes = [], absent
     for product, exp in expected.items():
         if product == "totale":
             continue
