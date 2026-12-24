@@ -12,18 +12,6 @@ Updated: 2026-12-24.
       folder in `/root` on the box, and the `*.pre-*-20261224` copies of `config.yaml` and
       `cron/jobs.json` in `~/.hermes`. The copy holds credentials.
 
-## In progress: findings of the third review (approved 2026-12-24)
-
-- [ ] A killed monthly check leaves a lock that stops every nightly backup: clear dead locks before
-      the backup, and let the read-only jobs ignore locks.
-- [ ] Gateway watch: do not trust an old "connected", show a state file it cannot read and an outage
-      that never closes, keep the agent's own output out of root's alerts.
-- [ ] Gateway watch and alerts: a second fault is not hidden by the first, no message pair at every
-      cycle of an unstable link, no negative durations.
-- [ ] Monthly check: remember the last good run, say why when it times out, skip a box without backups.
-- [ ] Tests that prove what their names say, and one for the wait of the nightly backup.
-- [ ] Document `approvals.mode: manual` and the oldest restic that works.
-
 ## Finance
 
 - [ ] Classify the pending merchants (83 on 2026-12-24, 99 of 378 purchases). Some can be settled
