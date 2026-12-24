@@ -17,6 +17,8 @@ vars.env
 credentials*
 
 # Personal data / this box's own working directories
+# the owner's rules for a skill: they stay on the box
+skills/*/references/personal.md
 jobs/
 notes/
 *.bak
