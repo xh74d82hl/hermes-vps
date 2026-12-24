@@ -6,9 +6,11 @@
 # (URLs, markdown, bullets, emoji), turns amounts and times into words, and truncates
 # at a sentence boundary so a bad day cannot produce a four-minute monologue.
 set -uo pipefail
+umask 077   # the audio speaks mail and calendar: nobody else on the box may read it
 
 IN="${1:-}"
-[ -n "$IN" ] && [ -s "$IN" ] || exit 0
+[ -f "$IN" ] || { echo "brief-speak: no text file at '$IN'" >&2; exit 1; }
+[ -s "$IN" ] || exit 0
 
 # A stale text file is the one failure that sounds like success: the audio is fresh,
 # the words are weeks old. Refuse it loudly so the job fails instead of lying.
@@ -24,7 +26,9 @@ VOICE="${BRIEF_VOICE:-it-IT-ElsaNeural}"
 MAX_CHARS="${BRIEF_MAX_CHARS:-1600}"
 STAMP="$(date +%F-%H%M)"
 OUT="/tmp/hermes-brief-$STAMP.ogg"
-MP3="/tmp/hermes-brief-$STAMP.mp3"
+WORK="$(mktemp -d)" || exit 1
+trap 'rm -rf "$WORK"' EXIT
+MP3="$WORK/brief.mp3"
 
 TEXT="$(python3 - "$IN" "$MAX_CHARS" <<'PY'
 import re, sys
@@ -44,8 +48,15 @@ t = re.sub(r"\.(\s*\.)+", ".", t)
 t = re.sub(r"\s{2,}", " ", t).strip()
 
 # amounts and clock times read badly as symbols
-t = re.sub(r"€\s*(\d+)[.,](\d{2})", r"\1 euro e \2 centesimi", t)
-t = re.sub(r"€\s*(\d+)", r"\1 euro", t)
+NUM = r"(\d{1,3}(?:\.\d{3})+|\d+)(?:[.,](\d{2}))?"
+
+def euro(m):
+    whole, cents = m.group(1) or m.group(3), m.group(2) or m.group(4)
+    said = whole.replace(".", "") + " euro"
+    return said + (f" e {int(cents)} centesimi" if int(cents or 0) else "")
+
+# Italian style, sign on either side; a number in any other shape is left as written.
+t = re.sub(rf"€\s*{NUM}(?![.,]?\d)|(?<![\d.,:]){NUM}\s*€", euro, t)
 t = re.sub(r"\b(\d{2}):(\d{2})\b", lambda m: f"{int(m.group(1))} e {m.group(2)}", t)
 
 if len(t) > limit:
@@ -59,18 +70,28 @@ PY
 
 [ -n "${TEXT//[[:space:]]/}" ] || exit 0
 
+# Newest first, and only one that has the package: an update can leave it behind.
 PY_BIN=""
-for candidate in "$HERMES_HOME"/tools/python-*/bin/python3; do
-  [ -x "$candidate" ] || continue
+while IFS= read -r candidate; do
+  "$candidate" -c 'import edge_tts' </dev/null >/dev/null 2>&1 || continue
   PY_BIN="$candidate"
-done
-[ -n "$PY_BIN" ] || { echo "no hermes python with edge-tts" >&2; exit 1; }
-
-"$PY_BIN" -m edge_tts --voice "$VOICE" --text "$TEXT" --write-media "$MP3" >/dev/null 2>&1 || exit 1
-ffmpeg -y -loglevel error -i "$MP3" -c:a libopus -b:a 48k "$OUT" >/dev/null 2>&1 || exit 1
-rm -f "$MP3"
-if [ -s "$OUT" ]; then
-  # Consume the scratch text: tomorrow's run cannot silently re-speak today's words.
-  case "$IN" in /tmp/brief-voice*) rm -f "$IN" ;; esac
-  printf 'MEDIA:%s\n' "$OUT"
+  break
+done < <(printf '%s\n' "$HERMES_HOME"/tools/python-*/bin/python3 | sort -rV)
+if [ -z "$PY_BIN" ]; then
+  echo "brief-speak: no python in $HERMES_HOME/tools can import edge_tts — run scripts/install-voice.sh" >&2
+  exit 1
 fi
+
+# --file, not --text: a process argument is visible to every user on the box.
+printf '%s\n' "$TEXT" > "$WORK/text.txt"
+if ! "$PY_BIN" -m edge_tts --voice "$VOICE" --file "$WORK/text.txt" --write-media "$MP3" >/dev/null 2>"$WORK/err"; then
+  echo "brief-speak: edge-tts failed: $(tail -n 1 "$WORK/err")" >&2
+  exit 1
+fi
+if ! ffmpeg -y -loglevel error -i "$MP3" -c:a libopus -b:a 48k "$OUT" >/dev/null 2>"$WORK/err" || [ ! -s "$OUT" ]; then
+  echo "brief-speak: ffmpeg made no audio: $(tail -n 1 "$WORK/err")" >&2
+  exit 1
+fi
+# Consume the scratch text: tomorrow's run cannot silently re-speak today's words.
+case "$IN" in /tmp/brief-voice*) rm -f "$IN" ;; esac
+printf 'MEDIA:%s\n' "$OUT"

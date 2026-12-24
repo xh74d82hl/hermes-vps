@@ -11,6 +11,21 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 DAY = 24 * 3600
 
+# Stands in for the gateway's python: `-c` is the import probe, `-m edge_tts` the synthesis.
+FAKE_PYTHON = '''#!/bin/bash
+echo "@NAME@ $*" >> "@BASE@/calls"
+if [ "$1" = -c ]; then exit @PROBE@; fi
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --file) cp "$2" "@BASE@/spoken"; stat -c %a "$2" > "@BASE@/text-mode" ;;
+    --write-media) echo mp3 > "$2" ;;
+  esac
+  shift
+done
+if [ -e "@BASE@/TTS_FAIL" ]; then echo "Traceback" >&2; echo "NoAudioReceived: no audio" >&2; exit 1; fi
+'''
+FAKE_FFMPEG = '#!/bin/bash\nfor last; do :; done\n[ -e "@BASE@/EMPTY" ] || echo ogg > "$last"\n'
+
 
 class Sandbox(unittest.TestCase):
     def setUp(self):
@@ -80,6 +95,88 @@ class Latest(Sandbox):
         self.brief("new.md", "## Response\n" + "una riga abbastanza lunga da riempire il buffer\n" * 9000)
         proc = self.run_script("brief-latest.sh")
         self.assertEqual((proc.returncode, len(proc.stdout.splitlines())), (0, 60), proc.stderr)
+
+
+class Speak(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.executable(self.base / "bin" / "ffmpeg", FAKE_FFMPEG)
+        self.text = self.base / "voice.txt"
+
+    def interpreter(self, version, works=True):
+        self.executable(self.home / "tools" / f"python-{version}" / "bin" / "python3",
+                        FAKE_PYTHON.replace("@NAME@", version).replace("@PROBE@", "0" if works else "1"))
+
+    def speak(self, text="Ciao."):
+        self.text.write_text(text)
+        proc = self.run_script("brief-speak.sh", self.text)
+        if proc.stdout.startswith("MEDIA:"):
+            self.audio = Path(proc.stdout.strip()[len("MEDIA:"):])
+            self.addCleanup(self.audio.unlink, missing_ok=True)
+        return proc
+
+    def spoken(self, text):
+        proc = self.speak(text)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return (self.base / "spoken").read_text().strip()
+
+    def test_audio_and_text_stay_private(self):
+        self.interpreter("3.14.9+1")
+        proc = self.speak("Il dentista alle nove.")
+        self.assertRegex(proc.stdout, r"^MEDIA:/tmp/\S+\.ogg\n$")
+        self.assertEqual(self.audio.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.base / "text-mode").read_text().strip(), "600")
+        self.assertNotIn("dentista", (self.base / "calls").read_text())  # argv is world-readable
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_newest_interpreter_that_works_wins(self):
+        self.interpreter("3.14.9+1")
+        self.interpreter("3.14.10+1")
+        self.interpreter("3.15.0+1", works=False)
+        self.speak()
+        self.assertTrue((self.base / "calls").read_text().splitlines()[-1].startswith("3.14.10+1 -m edge_tts"))
+
+    def test_no_interpreter_says_what_to_do(self):
+        self.assertFails(self.speak(), "install-voice.sh")
+        self.interpreter("3.15.0+1", works=False)
+        self.assertFails(self.speak(), "install-voice.sh")
+
+    def test_failed_synthesis_says_why_and_cleans_up(self):
+        self.interpreter("3.14.9+1")
+        (self.base / "TTS_FAIL").touch()
+        self.assertFails(self.speak(), "NoAudioReceived")
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_missing_audio_or_text_is_a_failure(self):
+        self.interpreter("3.14.9+1")
+        (self.base / "EMPTY").touch()
+        self.assertFails(self.speak(), "ffmpeg")
+        self.assertFails(self.run_script("brief-speak.sh", self.base / "nope.txt"), "nope.txt")
+
+    def test_stale_text_is_refused(self):
+        self.interpreter("3.14.9+1")
+        self.text.write_text("Ciao.")
+        os.utime(self.text, (time.time() - DAY,) * 2)
+        self.assertFails(self.run_script("brief-speak.sh", self.text), "not today")
+
+    def test_amounts_become_words(self):
+        self.interpreter("3.14.9+1")
+        for written, said in (
+            ("€ 1.234,56", "1234 euro e 56 centesimi"),
+            ("1.234,56 €", "1234 euro e 56 centesimi"),
+            ("€ 1.234.567", "1234567 euro"),
+            ("12,50 €", "12 euro e 50 centesimi"),
+            ("€22.50", "22 euro e 50 centesimi"),
+            ("€ 22", "22 euro"),
+            ("22€", "22 euro"),
+            ("€ 12,00", "12 euro"),
+            ("€ 3,05", "3 euro e 5 centesimi"),
+            ("€ 12 € 15", "12 euro 15 euro"),
+            ("alle 09:30 € 15", "alle 9 e 30 15 euro"),
+            ("€ 1,759", "€ 1,759"),  # a fuel price: better unread than read wrong
+        ):
+            with self.subTest(written):
+                self.assertEqual(self.spoken(f"Paghi {written}."), f"Paghi {said}.")
 
 
 if __name__ == "__main__":
