@@ -18,3 +18,4 @@ One line per item. Open work is in `TODO.md`. Counts only: this repo is public.
 - Older bar rows stay under `Bar e ristoranti`: owner's decision.
 - Second review passed. Its findings are fixed: shop categories that contradicted the policy, a voice
   brief that stayed silent on a fault, missing tests, wrong lines in the docs.
+- Public history rewritten without personal data and force-pushed; box and local clone follow it.
