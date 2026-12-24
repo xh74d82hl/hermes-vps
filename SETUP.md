@@ -435,9 +435,10 @@ A cron job inside Hermes, delivered to Telegram, using the Google skill:
 hermes cron create "0 7 * * *" "$(cat /opt/hermes-vps/examples/morning-brief.md)" \
   --name morning-brief \
   --deliver telegram:<CHAT_ID> \
-  --skill google-workspace \
-  --model deepseek-v4.1-flash
+  --skill google-workspace
 ```
+
+No `--model`: the job then follows the main model and its fallbacks (§3). A pinned one has none.
 
 Then:
 
