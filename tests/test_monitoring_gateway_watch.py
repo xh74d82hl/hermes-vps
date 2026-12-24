@@ -33,6 +33,7 @@ FROZEN_SINCE_1405 = ("Gateway bloccato almeno dalle 14:05: il servizio è attivo
                      "Ti avviso quando riparte.")
 
 ALSO_STOPPED = "Gateway ora anche fermo: il servizio non è più attivo. Ti avviso quando riparte."
+CANNOT_WRITE, NOT_DELIVERED, ALL_CLEAR_NOT_DELIVERED = 3, 4, 5  # exit statuses
 CANNOT_ASK = "cannot run commands as hermes: the gateway was not checked\n"
 
 
@@ -156,7 +157,7 @@ class WatchTest(unittest.TestCase):
                 self.assertSays(told)
                 self.gateway("inactive")
                 self.assertQuiet()
-                self.assertEqual(self.check(rc=1, NOTIFY_RC="22")[0], [])
+                self.assertEqual(self.check(rc=NOT_DELIVERED, NOTIFY_RC="22")[0], [])
                 self.assertSays(ALSO_STOPPED)
                 for unit in ("inactive", "active", "inactive", "inactive", "inactive"):
                     self.gateway(unit, file)
@@ -324,7 +325,7 @@ class WatchTest(unittest.TestCase):
         self.gateway("inactive")
         self.assertQuiet()
         for _ in range(2):
-            messages, err = self.check(rc=1, NOTIFY_RC="22")
+            messages, err = self.check(rc=NOT_DELIVERED, NOTIFY_RC="22")
             self.assertEqual(messages, [])
             self.assertIn(STOPPED_SINCE_1405, err)  # the failure alert quotes the journal
         self.assertSays(STOPPED_SINCE_1405)
@@ -339,7 +340,7 @@ class WatchTest(unittest.TestCase):
                 "dalle 14:05 alle 14:15.")
         self.assertQuiet()
         for _ in range(2):
-            self.assertIn(back, self.check(rc=1, NOTIFY_RC="22")[1])
+            self.assertIn(back, self.check(rc=ALL_CLEAR_NOT_DELIVERED, NOTIFY_RC="22")[1])
         self.assertSays(back)
         self.assertQuiet()
 
@@ -347,7 +348,7 @@ class WatchTest(unittest.TestCase):
         # No network: neither the gateway nor the message gets through until it is back.
         self.gateway("active", CUT_OFF)
         self.check()
-        self.check(rc=1, NOTIFY_RC="6")
+        self.check(rc=NOT_DELIVERED, NOTIFY_RC="6")
         self.gateway()
         self.assertBack("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 10 min, "
                         "dalle 14:05 alle 14:15.")
@@ -358,7 +359,7 @@ class WatchTest(unittest.TestCase):
         self.assertSays(STOPPED_SINCE_1405)
         self.gateway()
         self.assertQuiet()
-        self.check(rc=1, NOTIFY_RC="22")
+        self.check(rc=ALL_CLEAR_NOT_DELIVERED, NOTIFY_RC="22")
         self.gateway("inactive")
         self.assertQuiet()  # as far as the owner knows, it never came back
         self.gateway()
@@ -378,7 +379,7 @@ class WatchTest(unittest.TestCase):
                 for _ in range(good_checks):
                     self.check()
                 self.state.chmod(0o500)
-                messages, err = self.check(rc=1)
+                messages, err = self.check(rc=CANNOT_WRITE)
                 self.assertEqual(messages, [])
                 self.assertIn("cannot write", err)
                 self.state.chmod(0o700)
@@ -427,6 +428,26 @@ class WatchTest(unittest.TestCase):
     def test_root_reads_a_few_kilobytes_at_most(self):
         self.with_profile("head -c 100000 /dev/zero | tr '\\0' x; echo")
         self.assertEqual(self.check(rc=1), ([], CANNOT_ASK))
+
+    def test_each_fault_has_its_own_exit_status(self):
+        # alert-telegram.sh is silent for six hours after a fault, but not about another one.
+        self.gateway("inactive")
+        self.check()
+        self.check(rc=NOT_DELIVERED, NOTIFY_RC="22")
+        self.check()
+        self.gateway()
+        self.check()
+        self.check(rc=ALL_CLEAR_NOT_DELIVERED, NOTIFY_RC="22")
+        self.assertEqual(len({1, CANNOT_WRITE, NOT_DELIVERED, ALL_CLEAR_NOT_DELIVERED}), 4)
+
+    def test_a_clock_set_back_never_gives_a_negative_duration(self):
+        self.gateway("inactive")
+        self.check()
+        self.check()
+        self.gateway()
+        self.now = START - datetime.timedelta(hours=2)
+        self.assertBack("Gateway di nuovo attivo e collegato a Telegram: è rimasto fuori circa 0 min, "
+                        "dalle 12:05 alle 12:05.")
 
     # --- what it touches
 

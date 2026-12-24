@@ -28,15 +28,17 @@ fi
 
 # One alert per unit per 5 minutes: a failing unit that systemd restarts in a loop
 # must not become a message loop. The gateway watch starts every 5 minutes by itself, so that
-# window would let every run of a lasting fault through: it gets six hours.
-WINDOW=300
-[ "$UNIT" != hermes-gateway-watch.service ] || WINDOW=21600
-STAMP="$STATE_DIR/hermes-alert.$(printf '%s' "$UNIT" | tr -c 'A-Za-z0-9_.-' '_')"
+# window would let every run of a lasting fault through: it gets six hours for each fault. systemd
+# passes the exit status (from version 251; before that, all its faults share one window).
+WINDOW=300 FAULT="$UNIT"
+[ "$UNIT" != hermes-gateway-watch.service ] || { WINDOW=21600 FAULT="$UNIT${MONITOR_EXIT_STATUS:+.$MONITOR_EXIT_STATUS}"; }
+STAMP="$STATE_DIR/hermes-alert.$(printf '%s' "$FAULT" | tr -c 'A-Za-z0-9_.-' '_')"
 NOW="$(date +%s)"
 if [ -f "$STAMP" ]; then
   LAST="$(cat "$STAMP" 2>/dev/null || echo 0)"
   case "$LAST" in ''|*[!0-9]*) LAST=0 ;; esac
-  if [ $((NOW - LAST)) -lt "$WINDOW" ]; then
+  # A stamp in the future comes from a wrong clock: it would silence everything until then.
+  if [ "$LAST" -le "$NOW" ] && [ $((NOW - LAST)) -lt "$WINDOW" ]; then
     log "suppressed: an alert for $UNIT was sent less than $((WINDOW / 60)) minutes ago"
     exit 0
   fi

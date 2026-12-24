@@ -3,6 +3,8 @@
 # been out for two checks in a row, one when it has been back for two. In between, one more only if a
 # gateway that was cut off or frozen also stops. It only looks: systemd restarts the gateway, not this.
 set -uo pipefail
+# Each fault of its own has its exit status, which alert-telegram.sh tells apart: 1 the agent cannot
+# be asked, 3 the state cannot be written, 4 bad news not delivered, 5 all-clear not delivered.
 
 AGENT_USER="hermes"
 AGENT_HOME="/home/$AGENT_USER"
@@ -52,11 +54,14 @@ case "$seen" in up|cut-off|frozen) rm -f "$STATE/unreadable" ;; esac
 checks=0 since=0 told=0 end=0 stops=0
 LINE="$(cat "$STATE/outage" 2>/dev/null)"
 [[ ! "$LINE" =~ ^[0-9]+\ [0-9]+\ [012]\ [0-9]+\ [0-9]+$ ]] || read -r checks since told end stops <<< "$LINE"
+# The clock was set back since then: no time in the future, no negative duration.
+[ "$since" -le "$NOW" ] || since="$NOW"
+[ "$end" -le "$NOW" ] || end="$NOW"
 
 record() { # file, line
   { echo "$2" > "$STATE/$1.new"; } 2>/dev/null && mv -f "$STATE/$1.new" "$STATE/$1" && return
   echo "cannot write $STATE/$1 (gateway: $seen)" >&2
-  exit 1
+  exit 3
 }
 # Also run before every message: what cannot be recorded would be sent again at every check.
 save() { record outage "$checks $since $told $end $stops"; }
@@ -65,7 +70,7 @@ save() { record outage "$checks $since $told $end $stops"; }
 tell() {
   printf '%s\n' "$1" | /usr/local/sbin/hermes-notify && return
   echo "not delivered: $1" >&2
-  exit 1
+  [ "$end" -eq 0 ] && exit 4 || exit 5
 }
 
 at() {
