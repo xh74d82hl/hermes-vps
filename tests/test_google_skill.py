@@ -7,10 +7,13 @@ import io
 import json
 import re
 import shlex
+import subprocess
 import sys
 import unittest
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 SKILL = Path(__file__).resolve().parents[1] / "skills/google-workspace"
 
@@ -83,6 +86,205 @@ class Tasks(unittest.TestCase):
 
     def test_an_empty_list(self):
         self.assertEqual(self.list([])[0], [])
+
+
+def timed(uid, start, end, **more):
+    return {"id": uid, "iCalUID": f"{uid}@google.com", "summary": uid, "start": {"dateTime": start}, "end": {"dateTime": end}, **more}
+
+
+def all_day(uid, first, after, **more):
+    return {"id": uid, "iCalUID": f"{uid}@google.com", "summary": uid, "start": {"date": first}, "end": {"date": after}, **more}
+
+
+class FakeCalendar:
+    """calendarList, events and settings as the API describes them, two results per page."""
+
+    def __init__(self, *calendars, zone="Europe/Rome", broken=()):
+        self.calendars, self.zone, self.broken, self.requests = calendars, zone, broken, []
+
+    def page(self, kind, items, params):
+        self.requests.append((kind, params))
+        start = int(params.get("pageToken") or 0)
+        more = {"nextPageToken": str(start + 2)} if start + 2 < len(items) else {}
+        return mock.Mock(execute=lambda: {"items": items[start:start + 2], **more})
+
+    def calendarList(self):
+        entries = [{k: v for k, v in c.items() if k != "events"} for c in self.calendars]
+        return mock.Mock(list=lambda **params: self.page("calendars", entries, params))
+
+    def settings(self):
+        def get(setting):
+            self.requests.append(("setting", setting))
+            return mock.Mock(execute=lambda: {"value": self.zone})
+        return mock.Mock(get=get)
+
+    def events(self):
+        return mock.Mock(list=self.list)
+
+    def list(self, **params):
+        if params["calendarId"] in self.broken:
+            raise OSError("no answer")
+        calendar = next(c for c in self.calendars if params["calendarId"] in (c["id"], "primary"))
+        since, until = (datetime.fromisoformat(params[k]) for k in ("timeMin", "timeMax"))
+
+        def moment(when):  # an all-day event is a day of its own calendar, not of the user
+            if "date" in when:
+                return datetime.fromisoformat(when["date"]).replace(tzinfo=ZoneInfo(calendar.get("timeZone", "UTC")))
+            return datetime.fromisoformat(when["dateTime"])
+
+        found = []
+        for event in calendar.get("events", []):
+            found += event["instances"] if "instances" in event and params.get("singleEvents") else [event]
+        return self.page(calendar["id"], [e for e in found if moment(e["end"]) > since and moment(e["start"]) < until], params)
+
+    def asked(self, kind):
+        return [params for k, params in self.requests if k == kind]
+
+
+class Calendar(unittest.TestCase):
+    DAY = ("--start", "2026-12-24", "--end", "2026-12-25")
+
+    def list(self, service, *args):
+        """(events, standard error, exit code) of `calendar list`."""
+        api = load("google_api")
+        api._gws_binary = lambda: None
+        api.build_service = lambda *a: service
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out), \
+                mock.patch.object(sys, "argv", ["google_api.py", "calendar", "list", *args]):
+            try:
+                api.main()
+            except SystemExit as stop:
+                code = stop.code
+        return json.loads(out.getvalue() or "null"), err.getvalue(), code
+
+    def names(self, service, *args):
+        events, err, code = self.list(service, "--calendar", "all", *(args or self.DAY))
+        self.assertEqual((err, code), ("", 0))
+        return [e["summary"] for e in events]
+
+    def test_the_default_is_still_the_primary_calendar(self):
+        service = FakeCalendar({"id": "me", "primary": True, "events": [
+            timed("a", "2026-12-24T09:00:00+01:00", "2026-12-24T10:00:00+01:00", location="Roma")]})
+        args = ("--start", "2026-12-24T00:00:00+01:00", "--end", "2026-12-24T23:00:00Z")
+        events, _, _ = self.list(service, *args)
+        self.assertEqual(events, [{"id": "a", "summary": "a", "start": "2026-12-24T09:00:00+01:00",
+                                   "end": "2026-12-24T10:00:00+01:00", "location": "Roma", "description": "",
+                                   "status": "", "htmlLink": ""}])
+        (_, asked), = service.requests  # one request, and not one for the timezone
+        for name, wanted in (("timeMin", args[1]), ("timeMax", args[3])):
+            self.assertEqual(datetime.fromisoformat(asked.pop(name)), datetime.fromisoformat(wanted))
+        self.assertEqual(asked, {"calendarId": "primary", "maxResults": 25, "singleEvents": True, "orderBy": "startTime"})
+
+    def window(self, *args):
+        service = FakeCalendar({"id": "me", "primary": True})
+        self.list(service, *args)
+        asked, = service.asked("me")
+        return asked["timeMin"], asked["timeMax"]
+
+    def test_the_window_without_start_or_end(self):
+        now, week = datetime.now(timezone.utc), timedelta(days=7)
+        for name, args, since, until in (
+                ("neither", (), now, now + week),
+                ("only start", ("--start", "2020-01-01T00:00:00Z"), datetime(2020, 1, 1, tzinfo=timezone.utc), now + week),
+                ("only end", ("--end", "2090-01-01T00:00:00Z"), now, datetime(2090, 1, 1, tzinfo=timezone.utc))):
+            with self.subTest(name):
+                for found, wanted in zip(self.window(*args), (since, until)):
+                    self.assertLess(abs(datetime.fromisoformat(found) - wanted), timedelta(minutes=1))
+
+    def test_a_time_without_offset_is_in_the_users_timezone(self):
+        for name, day, after, wanted, hours in (
+                ("winter", "2026-12-24", "2026-12-25", ("2026-12-24T00:00:00+01:00", "2026-12-25T00:00:00+01:00"), 24),
+                ("summer", "2026-07-01", "2026-07-02", ("2026-07-01T00:00:00+02:00", "2026-07-02T00:00:00+02:00"), 24),
+                ("clocks forward", "2026-03-29", "2026-03-30", ("2026-03-29T00:00:00+01:00", "2026-03-30T00:00:00+02:00"), 23),
+                ("clocks back", "2026-10-25", "2026-10-26", ("2026-10-25T00:00:00+02:00", "2026-10-26T00:00:00+01:00"), 25)):
+            for midnight in ("", "T00:00", "T00:00:00"):  # a bare date is its first instant
+                with self.subTest(f"{name} {midnight}"):
+                    found = self.window("--start", day + midnight, "--end", after + midnight)
+                    self.assertEqual(found, wanted)
+                    since, until = map(datetime.fromisoformat, found)
+                    self.assertEqual(until - since, timedelta(hours=hours))
+
+    def test_a_time_that_cannot_be_read(self):
+        service = FakeCalendar({"id": "me", "primary": True})
+        _, err, code = self.list(service, "--start", "tomorrow")
+        self.assertIn("'tomorrow'", f"{err}{code}")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(service.requests, [])
+
+    def test_all_merges_the_calendars_the_user_sees(self):
+        service = FakeCalendar(
+            {"id": "family", "summary": "fam", "summaryOverride": "Famiglia", "selected": True, "events": [
+                timed("cena", "2026-12-24T19:00:00+00:00", "2026-12-24T21:00:00+00:00")]},
+            {"id": "holidays", "summary": "Festivi", "selected": True, "timeZone": "Europe/Rome", "events": [
+                all_day("vigilia", "2026-12-24", "2026-12-25")]},
+            {"id": "off", "summary": "Off", "events": [all_day("unticked", "2026-12-24", "2026-12-25")]},
+            {"id": "gone", "summary": "Gone", "selected": True, "hidden": True, "events": [
+                all_day("hidden", "2026-12-24", "2026-12-25")]},
+            {"id": "me", "summary": "me", "primary": True, "selected": True, "events": [
+                timed("notte", "2026-12-23T23:30:00+01:00", "2026-12-24T00:30:00+01:00"),
+                timed("dentista", "2026-12-24T15:00:00+01:00", "2026-12-24T16:00:00+01:00"),
+                timed("domani", "2026-12-25T00:00:00+01:00", "2026-12-25T01:00:00+01:00")]})
+        events, err, code = self.list(service, "--calendar", "all", *self.DAY)
+        self.assertEqual([(e["summary"], e["calendar"]) for e in events],
+                         [("notte", "me"), ("vigilia", "Festivi"), ("dentista", "me"), ("cena", "Famiglia")])
+        self.assertEqual((err, code), ("", 0))
+        for asked in service.asked("me") + service.asked("family"):
+            self.assertEqual(asked["timeZone"], "Europe/Rome")  # one clock for every answer
+
+    def test_all_reads_every_page(self):
+        events = [timed(f"e{i}", f"2026-12-24T{i:02}:00:00+01:00", f"2026-12-24T{i:02}:30:00+01:00") for i in range(24)]
+        others = [{"id": f"c{i}", "summary": f"c{i}", "selected": True} for i in range(4)]
+        service = FakeCalendar(*others, {"id": "me", "summary": "me", "selected": True, "events": events})
+        self.assertEqual(self.names(service), [f"e{i}" for i in range(24)])
+        self.assertEqual(self.names(service, *self.DAY, "--max", "3"), ["e0", "e1", "e2"])
+
+    def test_all_expands_recurring_events(self):
+        day = timed("corso", "2026-12-24T18:00:00+01:00", "2026-12-24T19:00:00+01:00")
+        master = {**timed("corso", "2026-01-01T18:00:00+01:00", "2026-01-01T19:00:00+01:00"), "instances": [day]}
+        self.assertEqual(self.names(FakeCalendar({"id": "me", "summary": "me", "selected": True, "events": [master]})),
+                         ["corso"])
+
+    def test_all_lists_a_shared_event_once(self):
+        first = timed("pranzo", "2026-12-24T12:00:00+01:00", "2026-12-24T13:00:00+01:00")
+        same = timed("pranzo", "2026-12-24T11:00:00+00:00", "2026-12-24T12:00:00+00:00")  # the same instant
+        again = timed("pranzo", "2026-12-24T20:00:00+01:00", "2026-12-24T21:00:00+01:00")  # another time of a series
+        service = FakeCalendar({"id": "family", "summary": "Famiglia", "selected": True, "events": [same, again]},
+                               {"id": "me", "summary": "me", "primary": True, "selected": True, "events": [first]})
+        events, _, _ = self.list(service, "--calendar", "all", *self.DAY)
+        self.assertEqual([(e["start"][11:16], e["calendar"]) for e in events], [("12:00", "me"), ("20:00", "Famiglia")])
+
+    def test_all_day_events_of_a_calendar_with_another_timezone(self):
+        # For Google that calendar's 23 December still runs when the user's 24 begins.
+        for zone in ("UTC", "America/Los_Angeles", "Asia/Tokyo"):
+            with self.subTest(zone):
+                service = FakeCalendar({"id": "x", "summary": "x", "selected": True, "timeZone": zone, "events": [
+                    all_day("ieri", "2026-12-23", "2026-12-24"), all_day("oggi", "2026-12-24", "2026-12-25"),
+                    all_day("ponte", "2026-12-22", "2026-12-27"), all_day("domani", "2026-12-25", "2026-12-26")]})
+                self.assertEqual(self.names(service), ["ponte", "oggi"])
+
+    def test_all_names_the_calendar_it_could_not_read(self):
+        event = timed("a", "2026-12-24T09:00:00+01:00", "2026-12-24T10:00:00+01:00")
+        service = FakeCalendar({"id": "me", "summary": "me", "primary": True, "selected": True},
+                               {"id": "bad", "summary": "Palestra", "selected": True},
+                               {"id": "family", "summary": "Famiglia", "selected": True, "events": [event]},
+                               broken=("bad",))
+        events, err, code = self.list(service, "--calendar", "all", *self.DAY)
+        self.assertEqual([e["summary"] for e in events], ["a"])
+        self.assertEqual((err, code), ('Could not read the calendar "Palestra": no answer\n', 1))
+
+    def test_all_with_nothing_in_it(self):
+        self.assertEqual(self.names(FakeCalendar({"id": "me", "summary": "me", "selected": True})), [])
+
+    def test_all_through_gws_gives_the_same(self):
+        service = FakeCalendar({"id": "me", "summary": "me", "selected": True, "events": [
+            all_day(f"e{i}", "2026-12-24", "2026-12-25") for i in range(5)]})
+        direct, _, _ = self.list(service, "--calendar", "all", *self.DAY)
+        api = load("google_api")
+        api._gws_binary = lambda: "gws"
+        api._run_gws = lambda parts, params: getattr(getattr(service, parts[1])(), parts[2])(**params).execute()
+        self.assertEqual(json.loads(run(api, "calendar", "list", "--calendar", "all", *self.DAY)), direct)
+        self.assertEqual(len(direct), 5)
 
 
 def part(kind, content, **more):
@@ -171,9 +373,9 @@ class Mail(unittest.TestCase):
         self.assertEqual(json.loads(run(api, "gmail", "get", "m"))["body"], "Ciao")
 
 
-def documented():
+def documented(*paths):
     """Every command line the skill's texts show, as (script, arguments)."""
-    for path in sorted(SKILL.rglob("*.md")):
+    for path in paths or sorted(SKILL.rglob("*.md")):
         text = path.read_text()
         for name, line in re.findall(r"\$(GSETUP|GAPI) ([^\n`]+)", text):
             script = {"GSETUP": "setup", "GAPI": "google_api"}[name]
@@ -223,6 +425,39 @@ class Scopes(unittest.TestCase):
         step = (SKILL / "SKILL.md").read_text().split("### Step 2")[1].split("### Step 3")[0]
         for api in ("Gmail", "Google Calendar", "Google Tasks", "Google Docs", "Google Drive"):
             self.assertIn(f"{api} API", step)
+
+
+class Brief(unittest.TestCase):
+    """The cron prompt goes to the model as it is, so its commands must work when copied."""
+
+    PROMPT = (SKILL.parents[1] / "examples/morning-brief.md").read_text()
+
+    def commands(self):
+        """The arguments of each command in the prompt, as a real shell passes them on."""
+        lines = [line for line in self.PROMPT.splitlines() if line.startswith("hermes-python ")]
+        show = "hermes-python() { printf '%s\\0' \"$@\"; printf '\\n'; }\n"
+        done = subprocess.run(["bash", "-c", show + "\n".join(lines)], env={"PATH": "/usr/bin:/bin", "HOME": "/h"},
+                              capture_output=True, text=True, check=True)
+        return [line.split("\0")[:-1] for line in done.stdout.splitlines()]
+
+    def test_the_commands_reach_the_real_parser(self):
+        api = load("google_api")
+        called = []
+        for name in ("calendar_list", "gmail_search", "gmail_get"):
+            setattr(api, name, called.append)
+        for script, *args in self.commands():
+            self.assertEqual(script, "/h/.hermes/skills/productivity/google-workspace/scripts/google_api.py")
+            run(api, *args)
+        day, search, message = called
+        self.assertEqual(day.calendar, "all")
+        self.assertEqual(date.fromisoformat(day.end) - date.fromisoformat(day.start), timedelta(days=1))
+        self.assertEqual((search.query, search.max), ("is:unread newer_than:3d -category:promotions", 100))
+        self.assertEqual(message.message_id, "MESSAGE_ID")
+
+    def test_the_skill_describes_the_same_reading(self):
+        shown = [shlex.join(args) for script, args in documented(SKILL / "references/daily-brief.md")]
+        asked = [shlex.join(shlex.split(line)[2:]) for line in self.PROMPT.splitlines() if line.startswith("hermes-python ")]
+        self.assertEqual(shown, asked[:2])
 
 
 class Reminders(unittest.TestCase):

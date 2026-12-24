@@ -10,7 +10,7 @@ Usage:
   python google_api.py gmail get MESSAGE_ID
   python google_api.py gmail send --to user@example.com --subject "Hi" --body "Hello"
   python google_api.py gmail reply MESSAGE_ID --body "Thanks"
-  python google_api.py calendar list [--start DATETIME] [--end DATETIME] [--calendar primary]
+  python google_api.py calendar list [--start TIME] [--end TIME] [--calendar all]
   python google_api.py calendar create --summary "Meeting" --start DATETIME --end DATETIME
   python google_api.py drive search "budget report" [--max 10]
   python google_api.py contacts list [--max 20]
@@ -35,6 +35,7 @@ from datetime import datetime, timedelta, timezone, UTC
 from email.mime.text import MIMEText
 from html.parser import HTMLParser
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 # Ensure sibling modules (_hermes_home) are importable when run standalone.
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
@@ -298,19 +299,6 @@ def _resolve_write_tab(doc: dict, tab_arg: str | None) -> tuple[str | None, dict
         file=sys.stderr,
     )
     sys.exit(1)
-
-
-def _datetime_with_timezone(value: str) -> str:
-    if not value:
-        return value
-    if "T" not in value:
-        return value
-    if value.endswith("Z"):
-        return value
-    tail = value[10:]
-    if "+" in tail or "-" in tail:
-        return value
-    return value + "Z"
 
 
 def get_credentials():
@@ -591,58 +579,97 @@ def gmail_modify(args):
 # =========================================================================
 
 
+def _calendar_client():
+    """call(resource, method, **params) on the Calendar API, through gws when it is installed."""
+    if _gws_binary():
+        return lambda resource, method, **params: _run_gws(["calendar", resource, method], params=params)
+    service = build_service("calendar", "v3")
+    return lambda resource, method, **params: getattr(getattr(service, resource)(), method)(**params).execute()
+
+
+def _calendar_pages(call, resource: str, **params) -> list[dict]:
+    items = []
+    while True:
+        page = call(resource, "list", **params)
+        items += page.get("items", [])
+        if not page.get("nextPageToken"):
+            return items
+        params["pageToken"] = page["nextPageToken"]
+
+
+def _iso_time(value: str) -> datetime:
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        sys.exit(f"Cannot read the time {value!r}: use 2026-03-01, 2026-03-01T10:00 or 2026-03-01T10:00:00+01:00")
+
+
+def _event_row(e: dict, **more) -> dict:
+    start, end = e.get("start", {}), e.get("end", {})
+    return {
+        "id": e["id"],
+        "summary": e.get("summary", "(no title)"),
+        "start": start.get("dateTime", start.get("date", "")),
+        "end": end.get("dateTime", end.get("date", "")),
+        "location": e.get("location", ""),
+        "description": e.get("description", ""),
+        "status": e.get("status", ""),
+        "htmlLink": e.get("htmlLink", ""),
+        **more,
+    }
+
+
+def _every_calendar(call, zone: ZoneInfo, since: datetime, until: datetime) -> tuple[list[dict], bool]:
+    """Events of all the calendars the user sees, by start and each once; False if one was not readable."""
+    found, complete = {}, True
+    shown = [c for c in _calendar_pages(call, "calendarList") if c.get("selected") and not c.get("hidden")]
+    # The primary first: of an event that is in two calendars, its copy is the one that stays.
+    for cal in sorted(shown, key=lambda c: not c.get("primary")):
+        name = cal.get("summaryOverride") or cal.get("summary") or cal["id"]
+        try:
+            events = _calendar_pages(
+                call, "events", calendarId=cal["id"], timeMin=since.isoformat(), timeMax=until.isoformat(),
+                singleEvents=True, orderBy="startTime", timeZone=zone.key,
+            )
+        except (Exception, SystemExit) as exc:  # _run_gws exits
+            print(f'Could not read the calendar "{name}": {getattr(exc, "reason", "") or exc}', file=sys.stderr)
+            complete = False
+            continue
+        for e in events:
+            row = _event_row(e, calendar=name)
+            all_day = "date" in e.get("start", {})
+            start, end = (datetime.fromisoformat(row[k]) for k in ("start", "end"))
+            if all_day:
+                # Google counts these days in the calendar's timezone, so yesterday's can slip in.
+                start, end = start.replace(tzinfo=zone), end.replace(tzinfo=zone)
+                if end <= since or start >= until:
+                    continue
+            found.setdefault((e.get("iCalUID") or e["id"], start.timestamp(), all_day), row)
+    return [found[key] for key in sorted(found, key=lambda k: (k[1], not k[2]))], complete
+
+
 def calendar_list(args):
     now = datetime.now(UTC)
-    time_min = _datetime_with_timezone(args.start or now.isoformat())
-    time_max = _datetime_with_timezone(args.end or (now + timedelta(days=7)).isoformat())
-
-    if _gws_binary():
-        results = _run_gws(
-            ["calendar", "events", "list"],
-            params={
-                "calendarId": args.calendar,
-                "timeMin": time_min,
-                "timeMax": time_max,
-                "maxResults": args.max,
-                "singleEvents": True,
-                "orderBy": "startTime",
-            },
-        )
-        events = []
-        for e in results.get("items", []):
-            events.append({
-                "id": e["id"],
-                "summary": e.get("summary", "(no title)"),
-                "start": e.get("start", {}).get("dateTime", e.get("start", {}).get("date", "")),
-                "end": e.get("end", {}).get("dateTime", e.get("end", {}).get("date", "")),
-                "location": e.get("location", ""),
-                "description": e.get("description", ""),
-                "status": e.get("status", ""),
-                "htmlLink": e.get("htmlLink", ""),
-            })
-        print(json.dumps(events, indent=2, ensure_ascii=False))
+    since = _iso_time(args.start) if args.start else now
+    until = _iso_time(args.end) if args.end else now + timedelta(days=7)
+    call = _calendar_client()
+    every = args.calendar == "all"
+    if every or not (since.tzinfo and until.tzinfo):
+        zone = ZoneInfo(call("settings", "get", setting="timezone")["value"])
+        # Each end gets its own offset, so a day is right when the clocks change too.
+        since, until = (t if t.tzinfo else t.replace(tzinfo=zone) for t in (since, until))
+    if every:
+        events, complete = _every_calendar(call, zone, since, until)
+        print(json.dumps(events[:args.max], indent=2, ensure_ascii=False))
+        if not complete:
+            sys.exit(1)
         return
 
-    service = build_service("calendar", "v3")
-    results = service.events().list(
-        calendarId=args.calendar, timeMin=time_min, timeMax=time_max,
-        maxResults=args.max, singleEvents=True, orderBy="startTime",
-    ).execute()
-
-    events = []
-    for e in results.get("items", []):
-        events.append({
-            "id": e["id"],
-            "summary": e.get("summary", "(no title)"),
-            "start": e.get("start", {}).get("dateTime", e.get("start", {}).get("date", "")),
-            "end": e.get("end", {}).get("dateTime", e.get("end", {}).get("date", "")),
-            "location": e.get("location", ""),
-            "description": e.get("description", ""),
-            "status": e.get("status", ""),
-            "htmlLink": e.get("htmlLink", ""),
-        })
-    print(json.dumps(events, indent=2, ensure_ascii=False))
-
+    results = call(
+        "events", "list", calendarId=args.calendar, timeMin=since.isoformat(), timeMax=until.isoformat(),
+        maxResults=args.max or 25, singleEvents=True, orderBy="startTime",
+    )
+    print(json.dumps([_event_row(e) for e in results.get("items", [])], indent=2, ensure_ascii=False))
 
 
 def calendar_create(args):
@@ -1365,10 +1392,13 @@ def main():
     cal_sub = cal.add_subparsers(dest="action", required=True)
 
     p = cal_sub.add_parser("list")
-    p.add_argument("--start", default="", help="Start time (ISO 8601)")
-    p.add_argument("--end", default="", help="End time (ISO 8601)")
-    p.add_argument("--max", type=int, default=25)
-    p.add_argument("--calendar", default="primary")
+    p.add_argument("--start", default="", help="ISO 8601, default now. Without an offset it is in the timezone "
+                   "of the user's Google account; a bare date is 00:00 of that day")
+    p.add_argument("--end", default="", help="Same format, not included. Default 7 days from now, even when "
+                   "--start is another day")
+    p.add_argument("--max", type=int, help="At most this many (default 25; with --calendar all, every event)")
+    p.add_argument("--calendar", default="primary", help="Calendar ID (default primary), or 'all': every calendar "
+                   "shown in the user's list, merged by start")
     p.set_defaults(func=calendar_list)
 
     p = cal_sub.add_parser("create")

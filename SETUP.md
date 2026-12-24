@@ -222,8 +222,9 @@ install -D -m 755 /opt/hermes-vps/examples/hermes-python ~/.local/bin/hermes-pyt
 sudo bash /opt/hermes-vps/scripts/install-google.sh
 ```
 
-   Hermes 0.22 comes with the stock copy already in place, and the installer refuses to overwrite it
-   because it cannot tell it from your own edits. The first time, on a fresh install only, run
+   A new Hermes 1.x has no copy of the skill, so that is all. If the installer stops with
+   `edited on the box`, another copy is already there: the stock one, or one with your own edits. Look
+   at the difference with the command it prints, then replace it with
    `sudo env FORCE=1 bash /opt/hermes-vps/scripts/install-google.sh`.
 
    Then copy the JSON to the VPS and register it (the file is a credential: `0600`):
