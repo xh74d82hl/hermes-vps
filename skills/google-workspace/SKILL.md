@@ -364,7 +364,10 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 - **Docs append**: `{status: "appended", documentId, inserted_at, characters}`
 - **Tasks lists**: `[{id, title}]`
 - **Tasks list**: `[{id, title, notes, due, status}]`
-- **Tasks create/update/complete**: `{status, id, title, notes, due}`
+- **Tasks create**: `{status: "created", id, title, due, list}`
+- **Tasks update**: `{status, id, title, notes, due}`, where `status` is the task's own (`needsAction` or `completed`); `{status: "no-change"}` when no option was given
+- **Tasks complete**: `{status: "completed", id, title}`
+- **Tasks delete**: `{status: "deleted", id}`
 
 ## Rules
 
