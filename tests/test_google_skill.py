@@ -5,6 +5,8 @@ import contextlib
 import importlib.util
 import io
 import json
+import re
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -167,6 +169,38 @@ class Mail(unittest.TestCase):
         api.build_service = lambda *a: mock.MagicMock(**{
             "users.return_value.messages.return_value.get.return_value.execute.return_value": message})
         self.assertEqual(json.loads(run(api, "gmail", "get", "m"))["body"], "Ciao")
+
+
+def documented():
+    """Every command line the skill's texts show, as (script, arguments)."""
+    for path in sorted(SKILL.rglob("*.md")):
+        text = path.read_text()
+        for name, line in re.findall(r"\$(GSETUP|GAPI) ([^\n`]+)", text):
+            script = {"GSETUP": "setup", "GAPI": "google_api"}[name]
+            yield script, tuple(shlex.split(line, comments=True))
+
+
+class Documentation(unittest.TestCase):
+    def test_every_command_shown_is_accepted(self):
+        modules = {name: load(name) for name in ("setup", "google_api")}
+        for module in modules.values():  # parse for real, run nothing
+            for name, value in list(vars(module).items()):
+                if getattr(value, "__module__", "") == module.__name__ and name != "main" and callable(value):
+                    setattr(module, name, mock.Mock(return_value=True))
+        shown = set(documented())
+        self.assertGreater(len(shown), 30)
+        for script, args in sorted(shown):
+            with self.subTest(f"{script} {shlex.join(args)}"), contextlib.redirect_stderr(io.StringIO()) as said:
+                try:
+                    run(modules[script], *args)
+                except SystemExit as stop:
+                    self.assertEqual(stop.code, 0, said.getvalue())
+
+    def test_no_file_or_field_that_the_scripts_do_not_know(self):
+        code = "".join(p.read_text() for p in (SKILL / "scripts").glob("*.py"))
+        for path in SKILL.rglob("*.md"):
+            for name in re.findall(r"google_oauth_\w+\.\w+|\bfresh_auth_url\b|\bauth_url\b", path.read_text()):
+                self.assertIn(name, code, path.name)
 
 
 if __name__ == "__main__":
