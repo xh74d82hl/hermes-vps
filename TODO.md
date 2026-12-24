@@ -8,7 +8,6 @@ Updated: 2026-12-24.
 
 ## In progress: follow-up (approved 2026-12-24)
 
-- [ ] Morning brief: one command reads every calendar, and the text fits a personal account.
 - [ ] Second review of the fixes, then rewrite the public history and push.
 - [ ] After a few quiet days (from 2026-12-28): delete the copy of Hermes 0.22.5 and the audit
       folder in `/root` on the box. The copy holds credentials.
@@ -25,10 +24,17 @@ Updated: 2026-12-24.
 - [ ] Feed/statement matching in the `txn` view is not strictly one to one, and
       `reconcile` can list a real second purchase as a likely duplicate. No live row is
       affected; match by id first.
-- [ ] Migrate older bar rows to `Aperitivi e serate` (category added 2026-11-09): 61
-      merchants, 103 rows. No objective rule can split them, so it is the owner's call.
 - [ ] Bank consent expires **2027-04-22**. Renewal is a manual step with the
       bank; the resource guard warns 21 days before.
+
+## Operations
+
+- [ ] Backup: a live database emptied to 0 bytes passes the integrity check, so its empty copy
+      replaces the good dump. Refuse a copy that lost all its tables.
+- [ ] Resource guard: it stays silent when `df` or `free` return nothing. Report that as a fault.
+- [ ] Reminders: `edge-tts` runs without a timeout, so a stuck voice service blocks the reminder.
+- [ ] `verify-deploy.sh` does not cover the file that `harden-ssh.sh` writes (`doctor.sh` checks the
+      effective settings).
 
 ## Hermes
 

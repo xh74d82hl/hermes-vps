@@ -12,3 +12,6 @@ One line per item. Open work is in `TODO.md`. Counts only: this repo is public.
   longer bundled upstream and now lives here with its installer. Fallback provider tested: it answers.
 - `~/jobs` is in the backup, `finance-ledger serve` is gone, and installers write below the agent's
   home only as the agent.
+- Morning brief: one command reads every calendar, and the text fits a personal account. The hosted
+  connectors of Hermes 1.x are off: the agent asked those about the calendar instead of our skill.
+- Older bar rows stay under `Bar e ristoranti`: owner's decision.
