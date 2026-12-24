@@ -218,8 +218,9 @@ Steps 1-2 as the admin; steps 3-4 as the agent, because `/home/hermes` is `0700`
   `hermes-alert@%n.service`.
 - **Edit the repo, then run the installer; never edit `/usr/local/sbin/hermes-*`
   or `/etc/systemd/system/hermes-*` on the box.**
-  `sudo bash /opt/hermes-vps/scripts/verify-deploy.sh` compares every file the installers
-  write with what this repo would install, and exits 1 on drift. (`make verify` is the
+  `sudo bash /opt/hermes-vps/scripts/verify-deploy.sh` compares every file and directory
+  the installers write, and the files `bootstrap.sh` keeps in `/etc`, with what this repo would
+  install, and exits 1 on drift. (`make verify` is the
   same check, but the server has no `make`.)
 - An installer refuses to overwrite a skill that was edited on the box. Bring the edit into
   the repo, or re-run it with `sudo env FORCE=1 bash …` to discard it.

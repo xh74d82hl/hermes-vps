@@ -17,7 +17,7 @@ HOME = f"/home/{AGENT}"
 SKILLS = f"{HOME}/.hermes/skills/productivity"
 UNITS = "/etc/systemd/system"
 TIMERS = [f"hermes-{t}.timer" for t in ("backup", "bank-sync", "health", "guard", "drill")]
-ALL_INSTALLERS = ["setup-backup", "install-alerts", "install-ops", "install-reminders",
+ALL_INSTALLERS = ["bootstrap", "setup-backup", "install-alerts", "install-ops", "install-reminders",
                   "install-finance", "install-google"]
 
 TOOLS = """awk basename bash cat chmod cmp cp cut date diff dirname env false find git grep head
@@ -122,7 +122,8 @@ class Box:
                               cwd=cwd or self.dir, stdin=stdin, capture_output=True, timeout=60)
 
     def render(self, installer, **env):
-        return self.run(f"scripts/{installer}.sh", **{"DESTDIR": str(self.root), **env})
+        script = "bootstrap.sh" if installer == "bootstrap" else f"scripts/{installer}.sh"
+        return self.run(script, **{"DESTDIR": str(self.root), **env})
 
     def install_all(self):
         """The fake root as a freshly installed box: every file in place, every timer enabled."""

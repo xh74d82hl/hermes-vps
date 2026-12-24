@@ -1,5 +1,6 @@
 """verify-deploy.sh notices any difference between the box and the repo, and only reads."""
 
+import shutil
 import unittest
 
 from installers.box import HOME, SKILLS, TIMERS, UNITS, Box
@@ -40,15 +41,21 @@ class Verify(unittest.TestCase):
     def test_changed_content_of_any_file(self):
         paths = list(self.box.files())
         for path in paths:
+            mode = self.box.at(path).stat().st_mode
+            self.box.at(path).chmod(0o600)  # the sudoers file is read-only
             with self.box.at(path).open("a") as f:
                 f.write(f"# {MARKER}\n")
+            self.box.at(path).chmod(mode)
         done = self.verify()
         self.assertEqual(done.returncode, 1)
         for path in paths:
             self.assertRegex(done.stdout, rf"(?m)^{path} +DRIFT: content$")
 
     def test_changed_mode(self):
-        for path, mode in ((f"{SCRIPTS}/finance-ledger.py", 0o775), ("/usr/local/sbin/hermes-backup", 0o755)):
+        for path, mode in ((f"{SCRIPTS}/finance-ledger.py", 0o775), ("/usr/local/sbin/hermes-backup", 0o755),
+                           ("/usr/local/sbin/hermes-notify", 0o4700), ("/etc/sudoers.d/90-adminx", 0o644),
+                           (f"{HOME}/.hermes/finance", 0o755), (f"{SCRIPTS}/reminders", 0o755),
+                           (SCRIPTS, 0o777), (f"{UNITS}/hermes-backup.service.d", 0o775)):
             with self.subTest(path):
                 target = self.box.at(path)
                 original = target.stat().st_mode & 0o7777
@@ -58,9 +65,49 @@ class Verify(unittest.TestCase):
                 target.chmod(original)
 
     def test_changed_owner(self):
-        path = f"{SKILLS}/finance/SKILL.md"
-        _, line = self.assert_drift(path, BOX_FOREIGN=str(self.box.at(path)))
-        self.assertIn("nobody:nogroup", line)
+        for path in (f"{SKILLS}/finance/SKILL.md", f"{HOME}/.hermes/finance", f"{UNITS}/hermes-backup.service.d"):
+            with self.subTest(path):
+                _, line = self.assert_drift(path, BOX_FOREIGN=str(self.box.at(path)))
+                self.assertIn("nobody:nogroup", line)
+
+    def test_parents_keep_the_mode_of_the_box(self):
+        for path, mode in ((HOME, 0o700), (f"{HOME}/.hermes", 0o700), (f"{HOME}/.local/bin", 0o775),
+                           ("/etc/sudoers.d", 0o750)):
+            self.box.at(path).chmod(mode)
+        self.assertEqual(self.verify().returncode, 0)
+
+    def test_missing_directory(self):
+        path = f"{SCRIPTS}/reminders"
+        self.box.at(path).rmdir()
+        _, line = self.assert_drift(path)
+        self.assertIn("missing directory", line)
+
+    def test_link_in_place_of_a_directory(self):
+        # The files behind the link are identical, so nothing else would tell.
+        for path in (SCRIPTS, f"{HOME}/.hermes/finance", f"{HOME}/.local", f"{HOME}/.hermes",
+                     f"{UNITS}/hermes-backup.service.d"):
+            with self.subTest(path):
+                elsewhere = self.box.dir / "elsewhere"
+                self.box.at(path).rename(elsewhere)
+                self.box.at(path).symlink_to(elsewhere)
+                _, line = self.assert_drift(path)
+                self.assertIn("a link instead of a directory", line)
+                self.box.at(path).unlink()
+                elsewhere.rename(self.box.at(path))
+
+    def test_masked_service(self):
+        path = f"{UNITS}/hermes-guard.service"
+        self.box.at(path).unlink()
+        self.box.at(path).symlink_to("/dev/null")
+        _, line = self.assert_drift(path)
+        self.assertIn("a link", line)
+
+    def test_bootstrap_files(self):
+        jail = "/etc/fail2ban/jail.d/sshd.local"
+        self.box.at(jail).write_text("[sshd]\nenabled = false\n")
+        done, line = self.assert_drift(jail)
+        self.assertIn("content", line)
+        self.assertIn("bootstrap.sh", done.stderr)
 
     def test_missing_file(self):
         path = f"{HOME}/.local/bin/hermes-python"
@@ -75,7 +122,11 @@ class Verify(unittest.TestCase):
         copy.chmod(0o755)
         self.box.at(path).unlink()
         self.box.at(path).symlink_to(copy)
-        self.assert_drift(path)
+        _, line = self.assert_drift(path)
+        self.assertIn("a link instead of a file", line)
+        copy.write_text(f"{MARKER}\n")  # not even counted: it is never opened
+        done, _ = self.assert_drift(path)
+        self.assertNotIn("lines differ", done.stdout)
 
     def test_agent_files_are_counted_never_shown(self):
         path = f"{SKILLS}/finance/SKILL.md"
@@ -105,6 +156,16 @@ class Verify(unittest.TestCase):
                 _, line = self.assert_drift(path)
                 self.assertIn("unexpected", line)
                 self.box.at(path).unlink()
+
+    def test_drop_in_outside_etc(self):
+        for where in ("/run/systemd/system", "/etc/systemd/system.control", "/run/systemd/system.control"):
+            with self.subTest(where):
+                path = f"{where}/hermes-guard.service.d/50-x.conf"
+                self.box.at(path).parent.mkdir(parents=True)
+                self.box.at(path).write_text("[Service]\n")
+                _, line = self.assert_drift(path)
+                self.assertIn("unexpected", line)
+                shutil.rmtree(self.box.at(path).parent)
 
     def test_timer_not_enabled(self):
         for timer in TIMERS:

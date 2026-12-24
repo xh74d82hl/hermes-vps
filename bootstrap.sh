@@ -16,6 +16,31 @@ SWAP_GB="${SWAP_GB:-2}"; TIMEZONE="${TIMEZONE:-UTC}"; INSTALL_DOCKER="${INSTALL_
 export DEBIAN_FRONTEND=noninteractive
 log() { printf '\n==> %s\n' "$*"; }
 
+# The files that must stay as written here. DESTDIR renders them into a throwaway tree and changes
+# nothing else (scripts/verify-deploy.sh).
+DESTDIR="${DESTDIR:-}"
+write_files() {
+  mkdir -p "$DESTDIR/etc/sudoers.d" "$DESTDIR/etc/sysctl.d" "$DESTDIR/etc/fail2ban/jail.d"
+  # Passwordless sudo is convenient but only the admin (never the agent) gets it.
+  echo "$ADMIN_USER ALL=(ALL) NOPASSWD:ALL" > "$DESTDIR/etc/sudoers.d/90-$ADMIN_USER"
+  chmod 440 "$DESTDIR/etc/sudoers.d/90-$ADMIN_USER"
+  echo 'vm.swappiness=10' > "$DESTDIR/etc/sysctl.d/99-swappiness.conf"
+  # Debian's default action needs the nftables package, which --no-install-recommends leaves out: every ban failed.
+  cat > "$DESTDIR/etc/fail2ban/jail.d/sshd.local" <<'EOF'
+[sshd]
+enabled = true
+backend = systemd
+maxretry = 5
+bantime = 1h
+banaction = iptables-multiport
+EOF
+}
+if [ -n "$DESTDIR" ]; then
+  write_files
+  echo "rendered into $DESTDIR (no system changes)"
+  exit 0
+fi
+
 log "Packages"
 apt-get update -y
 apt-get install -y --no-install-recommends \
@@ -35,8 +60,7 @@ touch "$AK"
 [ -z "$(tail -c 1 "$AK")" ] || echo >> "$AK"   # no final newline: our key would join the last one
 grep -qxF "$ADMIN_SSH_PUBKEY" "$AK" || echo "$ADMIN_SSH_PUBKEY" >> "$AK"
 chown "$ADMIN_USER:$ADMIN_USER" "$AK"; chmod 600 "$AK"
-# Passwordless sudo is convenient but only the admin (never the agent) gets it.
-echo "$ADMIN_USER ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/90-$ADMIN_USER"; chmod 440 "/etc/sudoers.d/90-$ADMIN_USER"
+write_files   # after the packages and the admin user they are about
 
 log "Agent user ($AGENT_USER): no sudo, no ssh, no docker group"
 if ! id "$AGENT_USER" >/dev/null 2>&1; then adduser --disabled-password --gecos "" "$AGENT_USER"; fi
@@ -49,7 +73,7 @@ if ! swapon --show | grep -q /swapfile; then
   swapon /swapfile
   grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
-echo 'vm.swappiness=10' > /etc/sysctl.d/99-swappiness.conf; sysctl -p /etc/sysctl.d/99-swappiness.conf >/dev/null
+sysctl -p /etc/sysctl.d/99-swappiness.conf >/dev/null
 
 log "Firewall: deny in, allow SSH"
 # No reset: a re-run must not drop the firewall or the owner's rules. SSH first, or enabling locks us out.
@@ -58,15 +82,6 @@ ufw default deny incoming; ufw default allow outgoing
 ufw --force enable
 
 log "fail2ban + unattended-upgrades"
-# Debian's default action needs the nftables package, which --no-install-recommends leaves out: every ban failed.
-cat > /etc/fail2ban/jail.d/sshd.local <<'EOF'
-[sshd]
-enabled = true
-backend = systemd
-maxretry = 5
-bantime = 1h
-banaction = iptables-multiport
-EOF
 systemctl enable --now fail2ban; systemctl restart fail2ban
 dpkg-reconfigure -f noninteractive unattended-upgrades
 
