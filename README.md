@@ -133,8 +133,8 @@ BACKLOG.md                closed work, one line per item under dated headings
 
 ## Notes
 
-- Hermes is updated by hand with `hermes update`, which overwrites anything you patch inside
-  `~/.hermes/hermes-agent/`. Keep local changes in `~/.hermes/skills/` or in this repo instead.
+- Hermes is updated by hand with `hermes update` (steps in AGENTS.md), which overwrites anything you
+  patch inside `~/.hermes/hermes-agent/`. Keep local changes in `~/.hermes/skills/` or in this repo instead.
 - Verified on our box: bootstrap, harden-ssh, install-hermes, install-tectonic, Telegram gateway,
   Google OAuth (read mail, write events), Groq STT, Edge TTS, cron delivery, `hermes send`, the
   nightly B2 backup (65 runs) and the restore drill (last on 2026-12-01).
