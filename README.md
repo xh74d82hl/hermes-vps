@@ -99,8 +99,8 @@ scripts/verify-deploy.sh  installed files against this repo, exit 1 on drift
 skills/                   the skills the installers copy: finance, intake, reminders, voice-brief
 systemd/                  services + timers: backup, bank sync, guard, health, drill; alert template
 examples/                 config snippets, venv wrapper, morning-brief prompt
-tests/                    checks for the scripts, run on a laptop
-Makefile                  `make verify` = verify-deploy.sh, where make is installed
+tests/                    unit tests for the scripts (no root, no server)
+Makefile                  `make test`; `make verify` = verify-deploy.sh, where make is installed
 backup.example.env        template for /etc/hermes-backup.env
 alert.example.env         template for /etc/hermes-alert.env (alert bot credentials)
 SETUP.md                  the step-by-step walkthrough
