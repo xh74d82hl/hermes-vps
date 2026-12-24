@@ -24,6 +24,13 @@ fallback_providers:
 cron:
   wrap_response: false
 
+# ----------------------------------------------------------------------------- hosted connectors
+# On by default: the agent then asks an unlinked hosted Google Calendar instead of our skill.
+# Not enough alone, `connections` must go from the toolsets too: SETUP.md section 5, step 8.
+tools:
+  connectors:
+    enabled: false
+
 # ----------------------------------------------------------------------------- speech -> text
 # Provider: groq (free tier, needs GROQ_API_KEY) | local (free, faster-whisper, uses CPU)
 #           | openai | mistral | elevenlabs | deepinfra | xai
