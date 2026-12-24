@@ -7,9 +7,10 @@ import io
 import json
 import re
 import shlex
+import subprocess
 import sys
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -372,9 +373,9 @@ class Mail(unittest.TestCase):
         self.assertEqual(json.loads(run(api, "gmail", "get", "m"))["body"], "Ciao")
 
 
-def documented():
+def documented(*paths):
     """Every command line the skill's texts show, as (script, arguments)."""
-    for path in sorted(SKILL.rglob("*.md")):
+    for path in paths or sorted(SKILL.rglob("*.md")):
         text = path.read_text()
         for name, line in re.findall(r"\$(GSETUP|GAPI) ([^\n`]+)", text):
             script = {"GSETUP": "setup", "GAPI": "google_api"}[name]
@@ -424,6 +425,39 @@ class Scopes(unittest.TestCase):
         step = (SKILL / "SKILL.md").read_text().split("### Step 2")[1].split("### Step 3")[0]
         for api in ("Gmail", "Google Calendar", "Google Tasks", "Google Docs", "Google Drive"):
             self.assertIn(f"{api} API", step)
+
+
+class Brief(unittest.TestCase):
+    """The cron prompt goes to the model as it is, so its commands must work when copied."""
+
+    PROMPT = (SKILL.parents[1] / "examples/morning-brief.md").read_text()
+
+    def commands(self):
+        """The arguments of each command in the prompt, as a real shell passes them on."""
+        lines = [line for line in self.PROMPT.splitlines() if line.startswith("hermes-python ")]
+        show = "hermes-python() { printf '%s\\0' \"$@\"; printf '\\n'; }\n"
+        done = subprocess.run(["bash", "-c", show + "\n".join(lines)], env={"PATH": "/usr/bin:/bin", "HOME": "/h"},
+                              capture_output=True, text=True, check=True)
+        return [line.split("\0")[:-1] for line in done.stdout.splitlines()]
+
+    def test_the_commands_reach_the_real_parser(self):
+        api = load("google_api")
+        called = []
+        for name in ("calendar_list", "gmail_search", "gmail_get"):
+            setattr(api, name, called.append)
+        for script, *args in self.commands():
+            self.assertEqual(script, "/h/.hermes/skills/productivity/google-workspace/scripts/google_api.py")
+            run(api, *args)
+        day, search, message = called
+        self.assertEqual(day.calendar, "all")
+        self.assertEqual(date.fromisoformat(day.end) - date.fromisoformat(day.start), timedelta(days=1))
+        self.assertEqual((search.query, search.max), ("is:unread newer_than:3d -category:promotions", 100))
+        self.assertEqual(message.message_id, "MESSAGE_ID")
+
+    def test_the_skill_describes_the_same_reading(self):
+        shown = [shlex.join(args) for script, args in documented(SKILL / "references/daily-brief.md")]
+        asked = [shlex.join(shlex.split(line)[2:]) for line in self.PROMPT.splitlines() if line.startswith("hermes-python ")]
+        self.assertEqual(shown, asked[:2])
 
 
 class Reminders(unittest.TestCase):

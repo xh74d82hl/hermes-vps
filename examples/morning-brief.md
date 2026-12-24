@@ -1,20 +1,32 @@
-Prepare my morning brief with the google-workspace skill. Gmail is read-only
-(gmail.readonly) and Calendar is read + create events — do not send, delete or
-archive anything, and do not create events unless I ask.
+Prepare my brief for today with the google-workspace skill. It is a personal brief, not an office
+one. Only read: do not send, delete or archive anything, and do not create events.
 
-Run every Google call, mail and calendar, exactly like this (see the skill for the
-subcommands):
-hermes-python ~/.hermes/skills/productivity/google-workspace/scripts/google_api.py ...
-Never use python or python3: they lack the Google libraries. If a call failed with another
-interpreter, retry it with hermes-python before reporting an error.
+Use exactly these commands. Never use python or python3: they lack the Google libraries. If a
+command fails, retry it once with hermes-python.
 
-1. MAIL — the last 24 hours, unread or clearly relevant. At most 6 bullets in the
-   form: sender — subject — what it needs from me (one line). Skip newsletters and
-   automated notifications unless they contain a deadline or a payment.
-2. CALENDAR — today's events in chronological order, with start time and title.
-   Flag anything that clashes or starts before 09:00.
-3. ACTIONS — at most 3 concrete things I should do today, ordered by urgency.
-   If there is nothing, say "niente di urgente".
+hermes-python ~/.hermes/skills/productivity/google-workspace/scripts/google_api.py calendar list --calendar all --start "$(date +%F)" --end "$(date -d tomorrow +%F)"
+hermes-python ~/.hermes/skills/productivity/google-workspace/scripts/google_api.py gmail search "is:unread newer_than:3d -category:promotions" --max 100
+hermes-python ~/.hermes/skills/productivity/google-workspace/scripts/google_api.py gmail get MESSAGE_ID
 
-Keep the whole message under 15 lines, plain text, no tables. Reply in Italian,
-conversational but dense.
+What goes in, in this order:
+
+1. The day. All-day events first, then the others by time, with hour and title. A public holiday is
+   only a mention. If two events overlap, say so in one short line. No meeting preparation, and
+   nothing about gaps or travel between events.
+2. Mail that needs something from me: payments, deadlines, deliveries, appointments, people writing
+   to me personally. Not newsletters, promotions, job boards or automatic notices. A mail older than
+   a day only if its deadline is today or tomorrow, or if something new arrived in its thread. One
+   line each: who, what I have to do, by when. Open the message when the preview is not enough.
+3. At most three things to do today, only if there are any.
+
+How to write it:
+
+- Leave out a part that is empty: no title for it, no "niente". If the whole day is empty, the brief
+  is one line.
+- Do not say what you checked: nothing about coverage, periods, limits or which calendars you read.
+- The only exception is a command that still fails after the retry: one last line that says in plain
+  words what is missing. The calendar command also prints what it could read: use it.
+- Under 15 lines, plain text, in Italian, warm and direct. Words quoted from a mail stay in their
+  own language.
+
+If the skill has references/personal.md, my rules there win over this text.

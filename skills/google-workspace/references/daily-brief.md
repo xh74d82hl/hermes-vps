@@ -1,53 +1,59 @@
-# Morning Brief (Personal Gmail + Calendar)
+# Morning Brief (Gmail + Calendar)
 
-Produce a concise, action-oriented morning brief from the user's personal Gmail and Google Calendar. Calendar is in scope: show the day's calendar items as an agenda. Look for meeting preparation, conflicts, or tight transitions only if `references/personal.md` or the user asks for it. Do not assume that email items should be added to Calendar; the user decides what needs attention after reviewing the brief and can then ask for calendar actions.
+A personal brief, not an office one: what the day holds, and the few things that need the user. Meeting preparation and analysis of gaps or travel between events are left out unless `references/personal.md` or the user asks for them. Where `references/personal.md` differs from this file, it wins.
 
 Load this reference for a morning brief or when the user asks what email needs attention. The main SKILL.md owns the commands; this reference owns the brief-composition procedure.
 
 ## Procedure
 
-### 1. Resolve the day and mailbox window
+### 1. Read the agenda
 
-Use the user's local timezone and an explicit half-open window `[day_start, next_day_start)` for the requested day. For the normal morning brief, inspect messages received during the current local day; include older threads only when a new message in the window changes the situation or a still-open item clearly needs action today. Do not re-scan a large backlog by default.
+```bash
+$GAPI calendar list --calendar all --start "$(date +%F)" --end "$(date -d tomorrow +%F)"
+```
 
-### 2. Fetch the day's calendar agenda
+This is the whole day in every calendar the user sees, so there is nothing else to look up. For another day, use its date and the next one.
 
-Retrieve the user's calendar events for the same local-day window and present them as a simple agenda. Label them as meetings, or analyze conflicts, travel gaps, or tight transitions, only if `references/personal.md` or the user asks for it. If there are no events, say so once. Mention calendar coverage or access failures plainly.
+- All-day events first, then the others in time order, with hour and title.
+- A public holiday is only a mention.
+- When two events overlap, say so in one short line.
 
-### 3. Fetch relevant Gmail threads
+### 2. Read the mail
 
-Search for messages in that window, then read the full threads for items that may require action. Skip routine promotions, newsletters, and noise unless they contain a meaningful deadline or request. Preserve enough context to tell whether the user owes a reply/action, someone else owes a response, or no action is needed.
+```bash
+$GAPI gmail search "is:unread newer_than:3d -category:promotions" --max 100
+```
 
-### 4. Avoid repetitive carryover
+Keep what needs something from the user: payments, deadlines, deliveries, appointments, and people writing personally. Leave out newsletters, promotions, job boards, and automatic notices. Open a message with `gmail get` when the preview does not say what is needed or by when.
 
-Do not repeat the same unchanged email or follow-up in every day's brief. Surface newly received messages and material changes. Resurface an older item only if it has a deadline or consequence that now makes it actionable, or if the user explicitly asks for open items; label it as a carryover and say what changed or why it is due now. Do not mark an item complete or send a reply on the user's behalf without instruction.
+### 3. Do not repeat yourself
 
-### 5. Build the brief
+A message older than a day goes in only if its deadline is today or tomorrow, or if something new arrived in its thread. When it does, say why now.
 
-Use this order:
+### 4. Write the brief
 
-1. Calendar agenda for the day
-2. Emails needing attention, in priority order
-3. Lower-priority messages worth knowing about, if any
-4. Coverage or connector limitations
+1. The day
+2. Mail that needs the user, most urgent first: who, what to do, by when, one line each
+3. At most three things to do today, only if there are any
 
-For each email needing attention, give the sender, subject or concise identifier, received date when not today, why it matters, and suggested next step. If nothing needs attention, say so plainly. State the day/window covered. Add meeting-preparation, conflict, or tight-transition sections only when that analysis was asked for.
+- Leave out an empty part altogether, title included; never write that there is nothing in it. A day with nothing at all is one line.
+- Do not describe the reading: no line about coverage, periods, limits, or which calendars were read.
+- The only exception is a command that failed again after one retry with `hermes-python`: one last line says in plain words what is missing. `calendar list` still prints the calendars it could read and names the other one on standard error: use both.
+- Under 15 lines of plain text, in the user's language, warm and direct. Words quoted from a mail stay in their own language.
 
-### 6. Decide actions after the brief
+### 5. Act only when asked
 
-The brief is for review and prioritization, not automatic action. Ask the user what they want to do with flagged items when the next step is unclear. Draft/send replies, create calendar events, or add tasks only on the user's explicit instruction. If the user asks to put an item on Calendar, clarify missing date/time/details as needed, create only the approved event, and read it back for verification. Never infer that email-related work should be placed on Calendar.
+The brief is for reading, not a permission to act. Create events or tasks only on the user's explicit instruction: ask for the missing date or time, create only what was approved, and read it back. Never infer that something in a mail belongs on the calendar.
 
 ## Pitfalls
 
-- Do not run a broad multi-day or all-unread scan for the routine morning brief.
-- Do not repeat unchanged items day after day; carry them forward only when newly actionable or requested.
-- Do meeting-preparation, conflict, or tight-transition analysis only if `references/personal.md` or the user asks for it.
-- Do not create calendar events, tasks, or send email based only on a brief request.
+- Do not scan further back than the search above for a routine brief.
+- Do not present an overlap as a problem to solve: one line, and the user decides.
+- Do not report a failure that the retry solved, and do not hide one that it did not.
 
 ## Verification
 
-- [ ] The covered local day/window is clear and matches the requested brief.
-- [ ] Calendar agenda is included; meeting/conflict/transition analysis only if it was asked for.
-- [ ] Each included email has a concrete reason for attention or is clearly optional context.
-- [ ] Unchanged items are not duplicated without a due-now reason.
-- [ ] No mutation happened without an explicit user instruction; approved writes were read back.
+- [ ] Every mail in the brief says what the user has to do; none is there only because it is unread.
+- [ ] No empty part, no sentence about how the brief was made.
+- [ ] A command that really failed has its one line at the end.
+- [ ] Nothing was created or changed without an explicit instruction.
