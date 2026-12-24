@@ -259,8 +259,34 @@ sudo rm /home/<AGENT_USER>/gs.json
    *Testing*, Google expires the refresh token after **7 days** and you re-authorize weekly.
    Publishing with restricted scopes keeps showing an "unverified app" warning — acceptable for
    personal use; full verification (CASA review) is only needed to distribute it publicly.
-8. Enable the skill and try it in chat: *"what's on my calendar tomorrow"*, *"add lunch with
-   Anna on Friday at 13:00"*, *"any unread mail from my bank?"*.
+8. **Turn the hosted connectors off.** Hermes 1.x brings its own app connectors (through Nous Portal)
+   and a `connections` toolset, both on by default. The agent then asks the hosted Google Calendar,
+   which is not linked, instead of this skill: it says the calendar is not connected, or finds
+   "0 events" in a full week. The setting alone is not enough, the toolset has to go too. In
+   `~/.hermes/config.yaml` (inside `tools:` if it is already there):
+
+```yaml
+tools:
+  connectors:
+    enabled: false
+```
+
+```bash
+# as the agent user
+hermes config check
+hermes tools disable connections --platform telegram
+hermes tools disable connections --platform cli
+hermes gateway restart
+```
+
+9. Enable the skill and try it in chat: *"what's on my calendar tomorrow"*, *"add lunch with
+   Anna on Friday at 13:00"*, *"any unread mail from my bank?"*. Then ask *"how many events do I have
+   in the next 7 days, today included?"*: the answer must be the number this prints.
+
+```bash
+~/.local/bin/hermes-python ~/.hermes/skills/productivity/google-workspace/scripts/google_api.py \
+  calendar list --calendar all --start "$(date +%F)" --end "$(date -d '7 days' +%F)" | jq length
+```
 
 ### Tasks and notes (optional)
 

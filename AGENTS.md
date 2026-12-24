@@ -117,6 +117,9 @@ as_agent 'hermes cron doctor; hermes-remind list'
 - The copy holds every token: delete it (`sudo rm -rf "$B"`) after a few quiet days.
 - An update can add default plugins (qqbot, weixin, the mobile connector). Once removed with
   `hermes plugins remove`, they stay away.
+- An update can also turn the hosted connectors back on, or add similar tools, and the agent then
+  leaves our Google skill for them. Check that `hermes tools list --platform telegram` does not show
+  `connections` as enabled; the fix is in SETUP.md section 5, step 8.
 - At start Hermes warns that SSH password login is enabled. It is a false alarm as long as
   `sudo sshd -T` says `passwordauthentication no`, which `doctor.sh` checks.
 
