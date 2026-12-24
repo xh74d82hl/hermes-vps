@@ -667,7 +667,7 @@ sudo /opt/hermes-vps/scripts/doctor.sh
 - [ ] `restic snapshots` shows a snapshot; test restore succeeded
 - [ ] a failing unit produces a Telegram alert (section 11)
 - [ ] a statement PDF sent in chat imports, reconciles and renders a dashboard
-- [ ] `hermes-remind new --at "in 2m"` arrives, and `hermes-remind done <id>` clears it
+- [ ] `hermes-remind new --text "prova" --at "in 2m"` arrives, and `hermes-remind done <id>` clears it
 - [ ] `~/.hermes/.env`, `google_token.json`, `/etc/hermes-backup.env` are all `0600`
 
 ---
