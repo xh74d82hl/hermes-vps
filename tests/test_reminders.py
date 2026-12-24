@@ -4,10 +4,12 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,7 +18,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "hermes-remind.py"
 
 # Flags are files in the sandbox, so a test can switch a failure on and off between calls.
 FAKE_HERMES = '''#!@PY@ -B
-import json, sqlite3, sys, uuid
+import json, sqlite3, subprocess, sys, time, uuid
 from pathlib import Path
 base = Path(__file__).resolve().parents[1]
 home = base / "home"
@@ -50,7 +52,14 @@ if args[:2] == ["cron", "create"]:
     fail = base / "FAIL_CREATE"
     if fail.exists() and fail.read_text() in ("", name):
         sys.exit("gateway: boom")
+    while (base / "HANG_CREATE").exists():
+        time.sleep(0.02)
     save(load() + [{"id": uuid.uuid4().hex[:8], "name": name, "next_run_at": args[2]}])
+    during = base / "FIRE_DURING_CREATE"
+    if during.exists():  # the clock beats us: the job rings before `cron create` returns
+        rung = subprocess.run([sys.executable, during.read_text(), "fire", name.split(":")[1]],
+                              capture_output=True, text=True)
+        (base / "rung").write_text(rung.stdout + rung.stderr)
 elif args[:2] == ["cron", "remove"]:
     if (base / "FAIL_REMOVE").exists():
         sys.exit("remove: boom")
@@ -61,7 +70,7 @@ elif args[:2] == ["cron", "remove"]:
 '''
 
 FAKE_GOOGLE = '''
-import json, sys
+import json, sys, time
 from pathlib import Path
 base = Path(__file__).resolve().parents[5]
 
@@ -74,6 +83,10 @@ class Call:
     def __init__(self, path, kwargs):
         self.path, self.kwargs = path, kwargs
     def execute(self):
+        with (base / "google.calls").open("a") as log:
+            log.write(self.path + "\\n")
+        while (base / "GOOGLE_HANG").exists():
+            time.sleep(0.02)
         if (base / "GOOGLE_FAIL").exists():
             raise RuntimeError("invalid_grant: Token has been expired or revoked")
         if (base / "GOOGLE_EXIT").exists():
@@ -161,6 +174,21 @@ class Sandbox(unittest.TestCase):
         proc = self.run_cli(*args)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return proc.stdout
+
+    def kill_when(self, reached, *args):
+        """Run the CLI and SIGKILL it with its children as soon as `reached()` holds."""
+        proc = subprocess.Popen([sys.executable, str(SCRIPT), *args], env=self.env, start_new_session=True,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 30
+            while not reached():
+                self.assertIsNone(proc.poll(), "finished before the kill")
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
 
     def flag(self, name, content=""):
         (self.base / name).write_text(content)
@@ -301,6 +329,42 @@ class New(Sandbox):
         proc = self.run_cli("new", "--text", "delta", "--at", "in 1h", "--mirror", "none", "--json")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("boom", json.loads(proc.stdout)["error"])
+
+    def test_killed_while_cron_runs_is_repaired_by_reconcile(self):
+        self.sql("SELECT 1")
+        self.flag("HANG_CREATE")
+        self.kill_when(lambda: self.log("hermes.log"),
+                       "new", "--text", "delta", "--at", "in 2h", "--id", "r-aaaa")
+        self.unflag("HANG_CREATE")
+        self.assertEqual((self.row("r-aaaa")["status"], self.jobs()), ("unscheduled", []))
+        # No copy was made either: Google never shows a reminder that has no alarm yet.
+        self.assertFalse((self.base / "google.calls").exists())
+        self.assertIn("1 promemoria sistemati", self.ok("reconcile"))
+        self.assertEqual(self.row("r-aaaa")["status"], "pending")
+        self.assertEqual(len(self.jobs()), 1)
+
+    def test_killed_while_google_hangs_still_rings(self):
+        self.flag("GOOGLE_HANG")
+        self.kill_when((self.base / "google.calls").exists,
+                       "new", "--text", "delta", "--at", "in 2h", "--id", "r-aaaa")
+        self.unflag("GOOGLE_HANG")
+        self.assertEqual(self.row("r-aaaa")["status"], "pending")
+        self.assertEqual([j["name"] for j in self.jobs()], ["remind:r-aaaa"])
+        self.assertIn("0 promemoria sistemati", self.ok("reconcile"))
+
+    def test_a_short_reminder_that_rings_during_cron_create_rings_once(self):
+        self.flag("FIRE_DURING_CREATE", str(SCRIPT))
+        self.ok("new", "--text", "togliere la pasta", "--at", "in 1m", "--mirror", "none", "--id", "r-aaaa")
+        self.assertRegex((self.base / "rung").read_text(), r"^Promemoria \d\d:\d\d — togliere la pasta\n$")
+        self.assertEqual(self.row("r-aaaa")["status"], "fired")
+        self.assertEqual(self.ok("fire", "r-aaaa"), "")
+
+    def test_both_failures_do_not_promise_a_ring(self):
+        self.flag("FAIL_CREATE")
+        self.flag("GOOGLE_FAIL")
+        lines = self.run_cli("new", "--text", "delta", "--at", "in 1h").stdout.splitlines()
+        self.assertEqual(lines[1], "Attenzione: copia Google Calendar non creata (login Google scaduto).")
+        self.assertTrue(lines[2].startswith(ERROR_LINE))
 
     def test_missing_hermes_is_reported_not_raised(self):
         self.hermes.unlink()

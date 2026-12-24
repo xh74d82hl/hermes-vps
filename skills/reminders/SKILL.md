@@ -98,6 +98,8 @@ expired Google login), send that line too: it already says the reminder still
 fires on Telegram and only the calendar/task copy is missing. If it prints
 `Errore: ...`, say the opposite, clearly: it is **not** scheduled (exit code 1).
 Do not run `new` again, that makes a second reminder: `hermes-remind reconcile` retries it.
+The same goes for a `new` that was cut off before it printed anything: look at
+`hermes-remind list` first.
 
 ## Afterwards
 

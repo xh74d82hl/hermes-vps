@@ -377,6 +377,13 @@ def remove_job(rid: str) -> None:
         pass  # `fire` stays silent for a closed row, so a leftover job is only clutter
 
 
+def mark_scheduled(conn: sqlite3.Connection, rid: str, job: str) -> None:
+    # The status check keeps a 'fired' or 'done' that arrived while cron was busy.
+    conn.execute("UPDATE reminders SET job_id=?, status='pending' WHERE id=? AND status='unscheduled'",
+                 (job, rid))
+    conn.commit()
+
+
 def schedule(conn: sqlite3.Connection, row, at: datetime, deliver: str) -> bool:
     """Give an existing row a fresh cron job. True when it is really scheduled.
 
@@ -397,10 +404,7 @@ def schedule(conn: sqlite3.Connection, row, at: datetime, deliver: str) -> bool:
         conn.execute("UPDATE reminders SET note=? WHERE id=?", (str(exc)[:300], rid))
         conn.commit()
         return False
-    # The status check keeps a 'fired' or 'done' that arrived while cron was busy.
-    conn.execute("UPDATE reminders SET job_id=?, status='pending' WHERE id=? AND status='unscheduled'",
-                 (job, rid))
-    conn.commit()
+    mark_scheduled(conn, rid, job)
     return True
 
 
@@ -480,12 +484,22 @@ def cmd_new(args) -> None:
     conn = db()
     conn.execute(
         "INSERT INTO reminders (id, text, at, mirror, voice, status, created_at)"
-        " VALUES (?,?,?,?,?,'pending',?)",
+        " VALUES (?,?,?,?,?,'unscheduled',?)",  # pending only once the job exists, as in schedule()
         (rid, args.text, at.isoformat(), args.mirror, 1 if args.voice else 0, now().isoformat()),
     )
     conn.commit()
 
     out = {"id": rid, "at": at.isoformat(), "text": args.text, "mirror": args.mirror, "warnings": []}
+
+    # The alarm before the Google copy: a call that hangs or is killed costs the copy, not the ring.
+    try:
+        job = create_job(rid, args.text, at, args.deliver)
+        mark_scheduled(conn, rid, job)
+        out["job"] = job or "(non trovato in jobs.json)"
+    except Exception as exc:
+        conn.execute("UPDATE reminders SET note=? WHERE id=?", (str(exc)[:300], rid))
+        conn.commit()
+        out["error"] = f"cron: {exc}"
 
     if args.mirror == "calendar":
         try:
@@ -501,24 +515,14 @@ def cmd_new(args) -> None:
             out["task"] = task_id
         except Exception as exc:
             out["warnings"].append(f"task: {exc}")
-    conn.commit()  # cron takes seconds: holding the write lock made other reminders fail to fire
-
-    try:
-        job = create_job(rid, args.text, at, args.deliver)
-        conn.execute("UPDATE reminders SET job_id=? WHERE id=?", (job, rid))
-        out["job"] = job or "(non trovato in jobs.json)"
-    except Exception as exc:
-        conn.execute("UPDATE reminders SET status='unscheduled', note=? WHERE id=?", (str(exc)[:300], rid))
-        conn.commit()
-        out["error"] = f"cron: {exc}"
-    conn.commit()
+    conn.commit()  # prune calls cron, which takes seconds: other reminders must be able to fire
     prune(conn)
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
         print(f"{human_when(at)} — {args.text}")
         for warning in out["warnings"]:
-            print(human_warning(warning))
+            print(human_warning(warning, rings="error" not in out))
         if "error" in out:
             print("Errore: il promemoria non è programmato (rilancia con --json per il dettaglio)")
     if "error" in out:
@@ -532,8 +536,10 @@ def cmd_fire(args) -> None:
         return  # silent: nothing to deliver
     at = parse_instant(row["at"]).astimezone()  # the stored offset is wrong after a DST change
     delta = now() - at
-    if row["status"] == "unscheduled" and delta < timedelta(0):
-        return  # the old job of a failed snooze: too early for the new time
+    # Too early means the old job of a failed snooze. A minute of slack, because a new job can
+    # ring before its row turns pending, and a one-shot job that finds silence never comes back.
+    if row["status"] == "unscheduled" and delta < -timedelta(minutes=1):
+        return
     label = at.strftime("%H:%M")
     if delta > timedelta(hours=STALE_HOURS):
         conn.execute("UPDATE reminders SET status='missed', fired_at=? WHERE id=?",
