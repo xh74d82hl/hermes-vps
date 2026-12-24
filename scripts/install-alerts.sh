@@ -6,23 +6,33 @@
 set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# DESTDIR renders the files into a throwaway tree and changes nothing else (verify-deploy.sh).
+DESTDIR="${DESTDIR:-}"
+UNITS="$DESTDIR/etc/systemd/system"
 
 log() { printf '\n==> %s\n' "$*"; }
 
 log "Sender"
-install -m 700 "$HERE/scripts/alert-telegram.sh" /usr/local/sbin/hermes-alert
+mkdir -p "$DESTDIR/usr/local/sbin" "$UNITS"
+install -m 700 "$HERE/scripts/alert-telegram.sh" "$DESTDIR/usr/local/sbin/hermes-alert"
 echo "/usr/local/sbin/hermes-alert"
 
 log "Template unit"
-install -m 644 "$HERE/systemd/hermes-alert@.service" /etc/systemd/system/hermes-alert@.service
+install -m 644 "$HERE/systemd/hermes-alert@.service" "$UNITS/hermes-alert@.service"
 
 log "Hook the backup unit (drop-in, keeps the repo unit generic)"
-install -d -m 755 /etc/systemd/system/hermes-backup.service.d
-cat > /etc/systemd/system/hermes-backup.service.d/onfailure.conf <<'EOF'
+install -d -m 755 "$UNITS/hermes-backup.service.d"
+cat > "$UNITS/hermes-backup.service.d/onfailure.conf" <<'EOF'
 [Unit]
 OnFailure=hermes-alert@%n.service
 EOF
-cat /etc/systemd/system/hermes-backup.service.d/onfailure.conf
+chmod 644 "$UNITS/hermes-backup.service.d/onfailure.conf"
+cat "$UNITS/hermes-backup.service.d/onfailure.conf"
+
+if [ -n "$DESTDIR" ]; then
+  echo "rendered into $DESTDIR (no system changes)"
+  exit 0
+fi
 
 log "Credentials"
 if [ -f /etc/hermes-alert.env ]; then

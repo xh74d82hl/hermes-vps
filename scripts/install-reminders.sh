@@ -18,57 +18,67 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$HERE/vars.env"
 AGENT_USER="${AGENT_USER:?}"
 AGENT_HOME="/home/$AGENT_USER"
+# DESTDIR renders the files into a throwaway tree and changes nothing else (verify-deploy.sh).
+DESTDIR="${DESTDIR:+$(realpath -m "$DESTDIR")}"   # absolute, because of the cd
+OUT="$DESTDIR$AGENT_HOME"   # where files are written; AGENT_HOME is what they refer to
 cd /
 
 log() { printf '\n==> %s\n' "$*"; }
 
 log "CLI"
-install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$AGENT_HOME/.hermes/scripts"
+install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT/.hermes/scripts"
 install -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
-  "$HERE/scripts/hermes-remind.py" "$AGENT_HOME/.hermes/scripts/hermes-remind.py"
+  "$HERE/scripts/hermes-remind.py" "$OUT/.hermes/scripts/hermes-remind.py"
 echo "$AGENT_HOME/.hermes/scripts/hermes-remind.py"
 
 log "Wrapper (must run under the interpreter that has the Google libraries)"
 PY="$AGENT_HOME/.local/bin/hermes-python"
 # Parent too: install -d would leave a missing ~/.local owned by root.
-[ -d "$AGENT_HOME/.local/bin" ] || install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
-  "$AGENT_HOME/.local" "$AGENT_HOME/.local/bin"
-install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$HERE/examples/hermes-python" "$PY"
-# Run it, as the agent: being installed does not mean it finds a venv.
-if sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$PY" -c '' 2>/dev/null; then
-  cat > /usr/local/bin/hermes-remind <<EOF
+[ -d "$OUT/.local/bin" ] || install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
+  "$OUT/.local" "$OUT/.local/bin"
+install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
+  "$HERE/examples/hermes-python" "$OUT/.local/bin/hermes-python"
+mkdir -p "$DESTDIR/usr/local/bin"
+# Run it, as the agent: being installed does not mean it finds a venv. A render assumes it does.
+if [ -n "$DESTDIR" ] || sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$PY" -c '' 2>/dev/null; then
+  cat > "$DESTDIR/usr/local/bin/hermes-remind" <<EOF
 #!/bin/sh
 exec "$PY" "$AGENT_HOME/.hermes/scripts/hermes-remind.py" "\$@"
 EOF
   echo "using $PY"
 else
-  cat > /usr/local/bin/hermes-remind <<EOF
+  cat > "$DESTDIR/usr/local/bin/hermes-remind" <<EOF
 #!/bin/sh
 # no venv with the Google libraries: Calendar/Tasks mirrors will fail, Telegram reminders still work
 exec /usr/bin/env python3 "$AGENT_HOME/.hermes/scripts/hermes-remind.py" "\$@"
 EOF
   echo "WARN: $PY finds no Google venv — installed with system python3 (no Google mirror)" >&2
 fi
-chmod 755 /usr/local/bin/hermes-remind
+chmod 755 "$DESTDIR/usr/local/bin/hermes-remind"
 
 log "Skill"
-install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$AGENT_HOME/.hermes/skills/productivity/reminders"
+install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT/.hermes/skills/productivity/reminders"
 install -o "$AGENT_USER" -g "$AGENT_USER" -m 644 \
-  "$HERE/skills/reminders/SKILL.md" "$AGENT_HOME/.hermes/skills/productivity/reminders/SKILL.md"
+  "$HERE/skills/reminders/SKILL.md" "$OUT/.hermes/skills/productivity/reminders/SKILL.md"
 echo "$AGENT_HOME/.hermes/skills/productivity/reminders/SKILL.md"
 
 log "Per-reminder wrapper dir"
-install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 700 "$AGENT_HOME/.hermes/scripts/reminders"
+install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 700 "$OUT/.hermes/scripts/reminders"
 
 log "Voice brief"
 install -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
-  "$HERE/scripts/brief-speak.sh" "$AGENT_HOME/.hermes/scripts/brief-speak.sh"
+  "$HERE/scripts/brief-speak.sh" "$OUT/.hermes/scripts/brief-speak.sh"
 install -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
-  "$HERE/scripts/brief-latest.sh" "$AGENT_HOME/.hermes/scripts/brief-latest.sh"
-install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$AGENT_HOME/.hermes/skills/productivity/voice-brief"
+  "$HERE/scripts/brief-latest.sh" "$OUT/.hermes/scripts/brief-latest.sh"
+install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT/.hermes/skills/productivity/voice-brief"
 install -o "$AGENT_USER" -g "$AGENT_USER" -m 644 \
-  "$HERE/skills/voice-brief/SKILL.md" "$AGENT_HOME/.hermes/skills/productivity/voice-brief/SKILL.md"
+  "$HERE/skills/voice-brief/SKILL.md" "$OUT/.hermes/skills/productivity/voice-brief/SKILL.md"
 echo "$AGENT_HOME/.hermes/scripts/brief-speak.sh"
+
+if [ -n "$DESTDIR" ]; then
+  echo "rendered into $DESTDIR (no system changes)"
+  exit 0
+fi
 
 log "Check"
 sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" hermes-remind list || true

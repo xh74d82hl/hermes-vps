@@ -9,36 +9,33 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$HERE/vars.env"
 AGENT_USER="${AGENT_USER:?}"
 AGENT_HOME="/home/$AGENT_USER"
+# DESTDIR renders the files into a throwaway tree and changes nothing else (verify-deploy.sh).
+DESTDIR="${DESTDIR:+$(realpath -m "$DESTDIR")}"   # absolute, because of the cd
+OUT="$DESTDIR$AGENT_HOME"   # where files are written; AGENT_HOME is what they refer to
 cd /
 
 log() { printf '\n==> %s\n' "$*"; }
 
 log "CLI"
-install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$AGENT_HOME/.hermes/scripts"
+install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT/.hermes/scripts"
 install -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
-  "$HERE/scripts/finance-ledger.py" "$AGENT_HOME/.hermes/scripts/finance-ledger.py"
+  "$HERE/scripts/finance-ledger.py" "$OUT/.hermes/scripts/finance-ledger.py"
 echo "$AGENT_HOME/.hermes/scripts/finance-ledger.py"
 
 log "Wrapper"
-cat > /usr/local/bin/finance-ledger <<EOF
+mkdir -p "$DESTDIR/usr/local/bin"
+cat > "$DESTDIR/usr/local/bin/finance-ledger" <<EOF
 #!/bin/sh
 exec /usr/bin/env python3 "$AGENT_HOME/.hermes/scripts/finance-ledger.py" "\$@"
 EOF
-chmod 755 /usr/local/bin/finance-ledger
+chmod 755 "$DESTDIR/usr/local/bin/finance-ledger"
 
 log "Skills"
 for skill in finance intake; do
-  install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$AGENT_HOME/.hermes/skills/productivity/$skill"
+  install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$OUT/.hermes/skills/productivity/$skill"
   install -o "$AGENT_USER" -g "$AGENT_USER" -m 644 \
-    "$HERE/skills/$skill/SKILL.md" "$AGENT_HOME/.hermes/skills/productivity/$skill/SKILL.md"
+    "$HERE/skills/$skill/SKILL.md" "$OUT/.hermes/skills/productivity/$skill/SKILL.md"
 done
-
-log "Weekly bank sync (systemd, no model)"
-install -m 644 "$HERE/systemd/hermes-bank-sync.service" /etc/systemd/system/
-install -m 644 "$HERE/systemd/hermes-bank-sync.timer" /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now hermes-bank-sync.timer
-systemctl list-timers hermes-bank-sync.timer --no-pager | sed -n '2p'
 
 log "Monthly insights shim (cron --no-agent, zero tokens)"
 # Rendered elsewhere first: the agent owns that directory, and a redirect run by root would
@@ -50,11 +47,25 @@ cat > "$SHIM" <<'EOF'
 exec /usr/local/bin/finance-ledger insights
 EOF
 install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
-  "$SHIM" "$AGENT_HOME/.hermes/scripts/finance-insights.sh"
+  "$SHIM" "$OUT/.hermes/scripts/finance-insights.sh"
 echo "$AGENT_HOME/.hermes/scripts/finance-insights.sh"
 
 log "Data dir"
-install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 700 "$AGENT_HOME/.hermes/finance"
+install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 700 "$OUT/.hermes/finance"
+
+log "Weekly bank sync (systemd, no model)"
+mkdir -p "$DESTDIR/etc/systemd/system"
+install -m 644 "$HERE/systemd/hermes-bank-sync.service" "$DESTDIR/etc/systemd/system/"
+install -m 644 "$HERE/systemd/hermes-bank-sync.timer" "$DESTDIR/etc/systemd/system/"
+
+if [ -n "$DESTDIR" ]; then
+  echo "rendered into $DESTDIR (no system changes)"
+  exit 0
+fi
+
+systemctl daemon-reload
+systemctl enable --now hermes-bank-sync.timer
+systemctl list-timers hermes-bank-sync.timer --no-pager | sed -n '2p'
 
 log "Dependencies"
 command -v pdftotext >/dev/null 2>&1 && echo "pdftotext ok" || echo "WARN: install poppler-utils (pdftotext)" >&2
