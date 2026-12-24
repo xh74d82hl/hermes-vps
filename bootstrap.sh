@@ -58,12 +58,14 @@ ufw default deny incoming; ufw default allow outgoing
 ufw --force enable
 
 log "fail2ban + unattended-upgrades"
+# Debian's default action needs the nftables package, which --no-install-recommends leaves out: every ban failed.
 cat > /etc/fail2ban/jail.d/sshd.local <<'EOF'
 [sshd]
 enabled = true
 backend = systemd
 maxretry = 5
 bantime = 1h
+banaction = iptables-multiport
 EOF
 systemctl enable --now fail2ban; systemctl restart fail2ban
 dpkg-reconfigure -f noninteractive unattended-upgrades
