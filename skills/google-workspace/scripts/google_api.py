@@ -27,11 +27,13 @@ import argparse
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone, UTC
 from email.mime.text import MIMEText
+from html.parser import HTMLParser
 from pathlib import Path
 
 # Ensure sibling modules (_hermes_home) are importable when run standalone.
@@ -138,22 +140,87 @@ def _headers_dict(msg: dict) -> dict[str, str]:
     }
 
 
+class _HTMLText(HTMLParser):
+    """Collects the readable text of an HTML mail."""
+
+    HIDDEN = {"script", "style", "title"}
+    LINES = {"address", "article", "div", "dd", "dt", "footer", "form", "header", "li", "main", "section", "tr"}
+    PARAGRAPHS = {"blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "ol", "p", "pre", "table", "ul"}
+
+    def __init__(self):
+        super().__init__()
+        self.out, self.hidden = [], ""
+        self.href, self.anchor, self.links = "", 0, set()
+
+    def _break(self, tag):
+        if tag in self.LINES or tag in self.PARAGRAPHS:
+            if self.out and not self.out[-1].endswith("\n"):
+                self.out.append("\n")
+            if tag in self.PARAGRAPHS:
+                self.out.append("\n")
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.HIDDEN:
+            self.hidden = tag
+        self._break(tag)
+        if tag == "br":
+            self.out.append("\n")
+        elif tag == "li":
+            self.out.append("- ")
+        elif tag in ("td", "th"):
+            self.out.append(" ")
+        elif tag == "a":
+            self.href, self.anchor = dict(attrs).get("href") or "", len(self.out)
+
+    def handle_endtag(self, tag):
+        if tag == self.hidden:
+            self.hidden = ""
+        if tag == "a":
+            text = "".join(self.out[self.anchor:]).strip()
+            # Once per address: a newsletter links picture, title and button to the same page.
+            if text and self.href.startswith("http") and self.href != text and self.href not in self.links:
+                self.out.append(f" ({self.href})")
+                self.links.add(self.href)
+            self.href = ""
+        self._break(tag)
+
+    def handle_data(self, data):
+        # Line breaks of the source mean nothing. The invisible characters pad the preview text.
+        text = re.sub(r"\s+", " ", re.sub("[\u00ad\u034f\u200b-\u200f\u2060\ufeff]", "", data))
+        if self.hidden or not text or (text == " " and (not self.out or self.out[-1].endswith("\n"))):
+            return
+        self.out.append(text)
+
+
+def _html_to_text(markup: str) -> str:
+    parser = _HTMLText()
+    # Outlook's "<![if ...]>" makes older Pythons raise; as "<!if ...]>" it is only a comment.
+    parser.feed(markup.replace("<![", "<!"))
+    parser.close()
+    lines = [" ".join(line.split()) for line in "".join(parser.out).split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def _part_text(part: dict) -> str:
+    """Readable text of one MIME part and everything inside it, attachments left out."""
+    if part.get("filename"):
+        return ""
+    kind = part.get("mimeType") or "text/plain"
+    if part.get("parts"):
+        found = [(p.get("mimeType"), text) for p in part["parts"] if (text := _part_text(p)).strip()]
+        if kind == "multipart/alternative":  # the same message in several forms, the richest last
+            plain = [text for k, text in found if k == "text/plain"]
+            return (plain or [text for _, text in found[-1:]] or [""])[0]
+        return "\n\n".join(text for _, text in found)
+    if kind not in ("text/plain", "text/html"):
+        return ""
+    data = (part.get("body") or {}).get("data") or ""
+    text = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+    return _html_to_text(text) if kind == "text/html" else text
+
+
 def _extract_message_body(msg: dict) -> str:
-    body = ""
-    payload = msg.get("payload", {})
-    if payload.get("body", {}).get("data"):
-        body = base64.urlsafe_b64decode(payload["body"]["data"]).decode("utf-8", errors="replace")
-    elif payload.get("parts"):
-        for part in payload["parts"]:
-            if part.get("mimeType") == "text/plain" and part.get("body", {}).get("data"):
-                body = base64.urlsafe_b64decode(part["body"]["data"]).decode("utf-8", errors="replace")
-                break
-        if not body:
-            for part in payload["parts"]:
-                if part.get("mimeType") == "text/html" and part.get("body", {}).get("data"):
-                    body = base64.urlsafe_b64decode(part["body"]["data"]).decode("utf-8", errors="replace")
-                    break
-    return body
+    return _part_text(msg.get("payload", {}))
 
 
 def _extract_body_text(body: dict) -> str:

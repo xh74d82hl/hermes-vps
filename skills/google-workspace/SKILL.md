@@ -193,7 +193,7 @@ $GAPI gmail search "has:attachment filename:pdf newer_than:7d"
 # Latest inbox messages (newest first) — use this for "check my latest emails"
 $GAPI gmail search "in:inbox" --max 5
 
-# Read one message (returns decoded body text; HTML stripped already)
+# Read one message: the plain text, or the HTML turned into text (links in brackets, no attachments)
 $GAPI gmail get MESSAGE_ID
 
 # Send
