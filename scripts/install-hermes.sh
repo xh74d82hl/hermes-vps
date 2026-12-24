@@ -3,14 +3,17 @@
 # run `hermes setup` (needs a TTY) yourself so tokens/keys never touch this repo.
 set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
+[ -t 0 ] || { echo "needs a terminal: it waits for your Enter before running the download (ssh -t)" >&2; exit 1; }
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$HERE/vars.env"
 AGENT_UID="$(id -u "$AGENT_USER")"
+cd /   # neutral cwd: the agent user cannot read the admin's home
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 curl -fsSL https://hermes-agent.nousresearch.com/install.sh -o "$TMP/install.sh"
 echo "Installer SHA256: $(sha256sum "$TMP/install.sh" | cut -d' ' -f1)"
-echo "Skim it first if you want: less $TMP/install.sh (Ctrl-C to abort, Enter to continue)"
+echo "Skim it first if you want, from another terminal: sudo less $TMP/install.sh"
+echo "Enter to continue, Ctrl-C to abort."
 read -r _
 
 chmod 755 "$TMP"; chmod 644 "$TMP/install.sh"
