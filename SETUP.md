@@ -369,6 +369,28 @@ hermes cron run <id>             # run it on the next scheduler tick
 hermes cron runs <id>            # history, ok/failed
 ```
 
+The other three jobs, once their layers are installed (`brief-voice` needs §6 and §9, the finance
+ones need §10). `--deliver telegram` without a chat id needs the home chat of §4, step 4:
+
+```bash
+# the same brief, rewritten for listening and sent as a voice note
+hermes cron create "15 7 * * *" \
+  "Esegui la skill voice-brief sull'ultimo brief del mattino e rispondi solo con quello che la skill prescrive." \
+  --name brief-voice --skill voice-brief --deliver telegram
+
+# Monday: classify the new merchants, then reconcile, review, report
+hermes cron create "0 8 * * 1" \
+  "Classifica i nuovi esercenti con finance-ledger enrich --limit 15 e classify-batch, poi esegui sempre finance-ledger reconcile, review e report. Chiudi con tre righe: quanti aperti, quanto non classificato, esito della riconciliazione." \
+  --name finance-weekly --skill finance --deliver telegram
+
+# 1st of the month: recurring charges and anomalies. No model: the script's output is the message,
+# the text is only a description
+hermes cron create "0 9 1 * *" "Addebiti ricorrenti e anomalie di categoria" \
+  --name finance-insights --no-agent --script finance-insights.sh --deliver telegram
+```
+
+`brief-voice` reads the output of the job named `morning-brief`: keep that name.
+
 Notes:
 
 - Delivery is independent of chat sessions: a `/clear` or a new session does not change where
