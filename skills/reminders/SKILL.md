@@ -96,7 +96,8 @@ text, not read the machinery. The `r-xxxx` id stays in `hermes-remind list`.
 If it also prints `Attenzione: ...` (Calendar or Tasks refused, usually an
 expired Google login), send that line too: it already says the reminder still
 fires on Telegram and only the calendar/task copy is missing. If it prints
-`Errore: ...`, say the opposite, clearly: it is **not** scheduled.
+`Errore: ...`, say the opposite, clearly: it is **not** scheduled (exit code 1).
+Do not run `new` again, that makes a second reminder: `hermes-remind reconcile` retries it.
 
 ## Afterwards
 
@@ -109,6 +110,8 @@ Each of these prints one human line — `fatto: <testo>`, `posticipato a <quando
   that rang in the last 24 hours. If it prints `più promemoria corrispondono: ...`, ask
   which one, then use its `r-xxxx` id from `hermes-remind list`. Never pass an empty `<ref>`.
 - "tra 10 minuti", "snooze", "ricordamelo dopo" → `hermes-remind snooze <ref> 10m`.
+  If it prints `Errore: ...` the new time is saved but nothing will ring: run
+  `hermes-remind reconcile` once, and if that reports `non riusciti` tell the user.
 - "annulla", "lascia perdere" → `hermes-remind rm <ref>`.
 - "che promemoria ho?", "cosa devo fare oggi?" → `hermes-remind list`.
 

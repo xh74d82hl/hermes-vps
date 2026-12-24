@@ -202,12 +202,73 @@ class Sandbox(unittest.TestCase):
         return self.log("google.log")
 
 
+class Snooze(Sandbox):
+    def test_moves_the_job_and_prints_one_line(self):
+        self.ok("new", "--text", "chiamare alfa", "--at", "in 2h", "--mirror", "none", "--id", "r-aaaa")
+        out = self.ok("snooze", "alfa", "3h")
+        self.assertRegex(out, r"^posticipato a .+ \d\d:\d\d: chiamare alfa\n$")
+        self.assertEqual([j["name"] for j in self.jobs()], ["remind:r-aaaa"])
+        row = self.row("r-aaaa")
+        self.assertEqual((row["status"], row["at"]), ("pending", self.jobs()[0]["next_run_at"]))
+        self.assertEqual(row["job_id"], self.jobs()[0]["id"])
+
+    def test_failed_create_leaves_an_unscheduled_row(self):
+        self.ok("new", "--text", "chiamare alfa", "--at", "in 2h", "--mirror", "none", "--id", "r-aaaa")
+        self.flag("FAIL_CREATE")
+        proc = self.run_cli("snooze", "alfa", "3h")
+        self.assertEqual(proc.returncode, 1)
+        self.assertTrue(proc.stdout.startswith(ERROR_LINE), proc.stdout)
+        self.assertNotIn("posticipato", proc.stdout)
+        self.assertNotIn("boom", proc.stdout + proc.stderr)
+        self.assertNotRegex(proc.stdout + proc.stderr, ID)
+        row = self.row("r-aaaa")
+        self.assertEqual(row["status"], "unscheduled")
+        self.assertIn("boom", row["note"])
+        self.assertGreater(datetime.fromisoformat(row["at"]), local(hours=2, minutes=50))
+
+    def test_never_pending_without_a_job_even_if_killed_midway(self):
+        self.ok("new", "--text", "chiamare alfa", "--at", "in 2h", "--mirror", "none", "--id", "r-aaaa")
+        self.ok("snooze", "alfa", "3h")
+        for call in self.log("hermes.log")[1:]:
+            has_job = "remind:r-aaaa" in call["names"]
+            self.assertTrue(has_job or call["rows"]["r-aaaa"] == "unscheduled", call)
+
+    def test_never_two_jobs_with_one_name(self):
+        self.ok("new", "--text", "chiamare alfa", "--at", "in 2h", "--mirror", "none", "--id", "r-aaaa")
+        self.flag("FAIL_REMOVE")
+        proc = self.run_cli("snooze", "alfa", "3h")
+        # The old job would ring first and eat the new time: say it failed, do not pile up.
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(len(self.jobs()), 1)
+        self.assertEqual(self.row("r-aaaa")["status"], "unscheduled")
+
+    def test_retry_by_word_after_a_failure(self):
+        self.ok("new", "--text", "chiamare alfa", "--at", "in 2h", "--mirror", "none", "--id", "r-aaaa")
+        self.flag("FAIL_CREATE")
+        self.run_cli("snooze", "alfa", "3h")
+        self.unflag("FAIL_CREATE")
+        self.ok("snooze", "alfa", "3h")
+        self.assertEqual(self.row("r-aaaa")["status"], "pending")
+        self.assertIsNone(self.row("r-aaaa")["note"])
+        self.assertEqual(len(self.jobs()), 1)
+
+
 class Fire(Sandbox):
     def test_pending_prints_time_and_text(self):
         self.add("r-aaaa", "chiamare alfa", local())
         self.assertRegex(self.ok("fire", "r-aaaa"), r"^Promemoria \d\d:\d\d — chiamare alfa\n$")
         self.assertEqual(self.row("r-aaaa")["status"], "fired")
         self.assertEqual(self.ok("fire", "r-aaaa"), "")
+
+    def test_leftover_job_does_not_ring_before_the_new_time(self):
+        self.add("r-aaaa", "chiamare alfa", local(hours=1), "unscheduled")
+        self.assertEqual(self.ok("fire", "r-aaaa"), "")
+        self.assertEqual(self.row("r-aaaa")["status"], "unscheduled")
+
+    def test_unscheduled_but_due_still_rings(self):
+        self.add("r-aaaa", "chiamare alfa", local(minutes=-1), "unscheduled")
+        self.assertIn("chiamare alfa", self.ok("fire", "r-aaaa"))
+        self.assertEqual(self.row("r-aaaa")["status"], "fired")
 
     def test_label_is_local_whatever_offset_was_stored(self):
         at = local(minutes=-1)
@@ -226,6 +287,46 @@ class Fire(Sandbox):
 
 
 class New(Sandbox):
+    def test_failed_create_exits_1_with_the_same_output(self):
+        self.flag("FAIL_CREATE")
+        proc = self.run_cli("new", "--text", "delta", "--at", "in 1h", "--mirror", "none", "--id", "r-aaaa")
+        self.assertEqual(proc.returncode, 1)
+        lines = proc.stdout.splitlines()
+        self.assertRegex(lines[0], r"^\S+.* \d\d:\d\d — delta$")
+        self.assertEqual(lines[1], ERROR_LINE + " (rilancia con --json per il dettaglio)")
+        self.assertEqual(self.row("r-aaaa")["status"], "unscheduled")
+
+    def test_failed_create_exits_1_in_json_too(self):
+        self.flag("FAIL_CREATE")
+        proc = self.run_cli("new", "--text", "delta", "--at", "in 1h", "--mirror", "none", "--json")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("boom", json.loads(proc.stdout)["error"])
+
+    def test_missing_hermes_is_reported_not_raised(self):
+        self.hermes.unlink()
+        proc = self.run_cli("new", "--text", "delta", "--at", "in 1h", "--mirror", "none", "--id", "r-aaaa")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(ERROR_LINE, proc.stdout)
+        self.assertEqual(self.row("r-aaaa")["status"], "unscheduled")
+
+    def test_database_is_free_while_cron_runs(self):
+        self.ok("new", "--text", "uno", "--at", "in 1h", "--id", "r-aaaa")
+        self.ok("new", "--text", "due", "--at", "in 1h", "--mirror", "task", "--id", "r-bbbb")
+        self.ok("snooze", "uno", "2h")
+        self.add("r-cccc", "tre", local(hours=1), "unscheduled")
+        self.add("r-dddd", "quattro", local(hours=1), "unscheduled")
+        self.ok("reconcile")
+        self.assertEqual([c["args"] for c in self.log("hermes.log") if c["locked"]], [])
+
+    def test_waits_30s_for_a_busy_database(self):
+        spec = importlib.util.spec_from_file_location("hermes_remind", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.HERMES_HOME, mod.DB_PATH = self.home, self.home / "reminders.db"
+        conn = mod.db()
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA busy_timeout").fetchone()[0], 30000)
+
     def test_date_only_asks_for_the_hour(self):
         for mirror in ("calendar", "none"):
             proc = self.run_cli("new", "--text", "delta", "--at", "2099-01-10", "--mirror", mirror)
@@ -243,6 +344,49 @@ class New(Sandbox):
         proc = self.run_cli("new", "--text", "delta", "--at", "domani alle 9", "--mirror", "none")
         self.assertEqual(proc.returncode, 1)
         self.assertEqual(len(proc.stderr.splitlines()), 1, proc.stderr)
+
+
+class Reconcile(Sandbox):
+    def test_repairs_unscheduled_rows(self):
+        self.flag("FAIL_CREATE")
+        self.run_cli("new", "--text", "delta", "--at", "in 1h", "--mirror", "none", "--id", "r-aaaa")
+        self.unflag("FAIL_CREATE")
+        out = self.ok("reconcile")
+        self.assertIn("1 promemoria sistemati, 0 non riusciti", out)
+        row = self.row("r-aaaa")
+        self.assertEqual((row["status"], row["note"]), ("pending", None))
+        self.assertEqual(len(self.jobs()), 1)
+        self.assertIn("0 promemoria sistemati, 0 non riusciti", self.ok("reconcile"))
+
+    def test_replaces_the_leftover_job_of_a_failed_snooze(self):
+        at = local(hours=5)
+        self.add("r-aaaa", "delta", at, "unscheduled")
+        self.add_job("r-aaaa", local(hours=1))
+        self.ok("reconcile")
+        self.assertEqual([j["next_run_at"] for j in self.jobs()], [at.isoformat()])
+
+    def test_counts_only_what_it_repaired(self):
+        self.add("r-aaaa", "uno", local(hours=1), "unscheduled")
+        self.add("r-bbbb", "due", local(hours=1), "unscheduled")
+        self.add("r-cccc", "tre", local(hours=-1), "unscheduled")
+        self.flag("FAIL_CREATE", "remind:r-bbbb")
+        proc = self.run_cli("reconcile")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("1 promemoria sistemati, 1 non riusciti, 1 già passati", proc.stdout)
+        self.assertEqual([self.row(r)["status"] for r in ("r-aaaa", "r-bbbb", "r-cccc")],
+                         ["pending", "unscheduled", "missed"])
+
+    def test_failure_on_a_pending_row_is_visible_to_doctor(self):
+        self.add("r-aaaa", "uno", local(hours=1))
+        self.flag("FAIL_CREATE")
+        self.run_cli("reconcile")
+        self.assertIn("[unscheduled", self.ok("list", "--all"))
+
+    def test_leaves_a_healthy_reminder_alone(self):
+        self.add("r-aaaa", "uno", local(hours=1))
+        self.add_job("r-aaaa", local(hours=1))
+        self.assertIn("0 promemoria sistemati", self.ok("reconcile"))
+        self.assertEqual(self.jobs()[0]["id"], "old-r-aaaa")
 
 
 class Resolve(Sandbox):
