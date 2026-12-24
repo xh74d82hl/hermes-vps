@@ -196,5 +196,35 @@ class SchemaTest(LedgerCase):
         self.assertEqual(self.sql("PRAGMA schema_version"), version)
 
 
+class QueryTest(LedgerCase):
+    def setUp(self):
+        super().setUp()
+        self.new_db()
+        self.stmt_row("a1", "conto", "2030-01-10", -12.0)
+
+    def test_reads(self):
+        self.assertEqual(json.loads(self.ok(
+            "query", "WITH t AS (SELECT amount FROM txn) SELECT SUM(amount) v FROM t")),
+            [{"v": -12.0}])
+        columns = json.loads(self.ok("query", "PRAGMA table_info(fact_stmt)"))
+        self.assertIn("merchant_raw", [c["name"] for c in columns])
+        self.assertEqual(json.loads(self.ok("query", "pragma user_version;")),
+                         [{"user_version": 0}])
+
+    def test_refuses_every_write(self):
+        before = self.dump("fact_stmt", "merchant")
+        for text in ("WITH t AS (SELECT 'a1:conto' id) DELETE FROM fact_stmt"
+                     " WHERE id IN (SELECT id FROM t)",
+                     "WITH t AS (SELECT 1) UPDATE merchant SET category='Spesa'",
+                     "PRAGMA user_version = 5", "PRAGMA query_only=OFF",
+                     "PRAGMA journal_mode(wal)", "PRAGMA main.user_version(7)",
+                     "DELETE FROM fact_stmt"):
+            with self.subTest(sql=text):
+                code, out, err = self.cli("query", text)
+                self.assertEqual((code, out), (1, ""))
+                self.assertTrue(err.strip())
+        self.assertEqual(self.dump("fact_stmt", "merchant"), before)
+
+
 if __name__ == "__main__":
     unittest.main()

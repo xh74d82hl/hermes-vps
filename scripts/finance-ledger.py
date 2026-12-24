@@ -1878,6 +1878,10 @@ DEFAULT_OUT = Path.home() / ".hermes" / "finance" / "dashboard.html"
 # `known` is not here: it writes its export file
 READ_COMMANDS = {"check", "periods", "pending", "review", "audit", "list", "query",
                  "insights", "subscriptions", "anomalies"}
+# a bare name only reads; an argument is a write unless the pragma takes an object name
+PRAGMA_READ_RE = re.compile(
+    r"\s*pragma\s+(\w+\.)?(\w+|(table_x?info|index_list|index_x?info|foreign_key_list|"
+    r"table_list|integrity_check|quick_check)\s*\(\s*[\w'\"]+\s*\))\s*;?\s*\Z", re.I)
 
 
 def main() -> None:
@@ -2059,6 +2063,9 @@ def main() -> None:
     elif a.cmd == "query":
         if not a.sql.strip().lower().startswith(("select", "with", "pragma", "explain")):
             raise SystemExit("solo query in lettura (select/with/pragma/explain)")
+        # the connection refuses writes to the file; a pragma can also change the connection
+        if a.sql.strip().lower().startswith("pragma") and not PRAGMA_READ_RE.match(a.sql):
+            raise SystemExit("pragma non ammesso: solo quelli che leggono, es. table_info(txn)")
         try:
             rows = conn.execute(a.sql).fetchmany(200)
         except sqlite3.Error as exc:
