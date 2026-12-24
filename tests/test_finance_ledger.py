@@ -604,5 +604,42 @@ class CategoryTest(LedgerCase):
                          {"a": "Da classificare", "b": "Salute", "c": "Da classificare"})
 
 
+class NameRulesTest(LedgerCase):
+    def test_internal_words_do_not_match_inside_other_words(self):
+        for name in ("Supermercato Eurospin", "Prosciutto Contorno Prova", "Laptop Upgrade"):
+            with self.subTest(name):
+                self.assertEqual(self.ledger.bucket_for(-10.0, name), "purchase")
+        for name in ("To EUR", "Bonifico to EUR", "Scambio from EUR", "From Conto potenziato",
+                     "Giro to conto 12", "Top up", "Conto deposito"):
+            with self.subTest(name):
+                self.assertEqual(self.ledger.bucket_for(-10.0, name), "internal")
+
+    def test_a_chain_is_not_found_inside_another_word(self):
+        for name, expected in {
+                "Caffe Espresso": "Bar e ristoranti", "Accessori Prova": "", "Insieme Prova": "",
+                "Vipera Giochi": "", "Garibaldi 12": "", "Autodisciplina Prova": "",
+                "Assisana Tessuti": "", "Cecchini Studio": "", "Scoop Prova": "",
+                "Asigmatica Prova": "", "Sereni Prova": "", "Okapi Giochi": "",
+                "Vitalogia Prova": "", "Catacomba Prova": "", "Esuberanza Danza": "",
+                "Zanzara Prova": "", "Rimango Qui": "", "Antemurale Prova": "",
+                "Nairobi Prova": "", "Fabbrico Centro": "", "Casa del Surgelato": ""}.items():
+            with self.subTest(name):
+                self.assertEqual(self.ledger.literal_category(name), expected)
+
+    def test_the_chains_themselves_are_still_found(self):
+        for category, names in {
+                "Spesa": ["Conad City", "Coop", "Unicoop Prova", "Ipercoop", "Iper", "In's Mercato",
+                          "INS 0123", "Aldi", "ALDI1234", "Sigma", "Todis", "Sisa", "Cecchi",
+                          "Penny Market", "Pam Local", "Pim", "Bennet", "Famila"],
+                "Trasporti": ["Eni Station", "ENI4567", "Esso", "ESSO 1234", "Q8 Easy", "Q8easy",
+                              "IP", "Api", "Tamoil", "Italo", "Uber *Trip", "Atac", "Radiotaxi"],
+                "Abbigliamento": ["Zara", "H&M", "HM", "Mango", "Temu.com", "Shein"],
+                "Casa e arredamento": ["Ikea", "Bricocenter", "Obi", "Leroy Merlin"],
+                "Elettronica": ["Unieuro", "Comet"], "Bar e ristoranti": ["Gelato Prova"]}.items():
+            for name in names:
+                with self.subTest(name):
+                    self.assertEqual(self.ledger.literal_category(name), category)
+
+
 if __name__ == "__main__":
     unittest.main()

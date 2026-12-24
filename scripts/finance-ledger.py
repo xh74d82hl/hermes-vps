@@ -71,8 +71,8 @@ SECTIONS = [
 # a public repo: they live in ~/.hermes/finance/internal.json, which is never committed.
 INTERNAL_BASE = (
     r"conto potenziato|conto deposito|pocket|^deposito$|accredita eur|"
-    r"interessi netti|interessi|top ?up|ricarica|"
-    r"investment portfolio|income sorter|to eur|from eur|to conto|from conto|"
+    r"interessi netti|interessi|\btop ?up\b|ricarica|"
+    r"investment portfolio|income sorter|\b(?:to|from) (?:eur|conto)\b|"
     r"^to |^from "
 )
 
@@ -715,33 +715,39 @@ def unclassify(conn: sqlite3.Connection, by: str = "", key: str = "") -> int:
     return cur.rowcount
 
 
+def _word(names: str) -> str:
+    """Short names only count as whole words: "esso" is also inside "espresso"."""
+    return rf"\b(?:{names})(?![a-zà-ù])"      # a store number may follow without a space
+
+
 # Words that name the trade itself. "Ferramenta X" is a hardware store; asking the web
 # is theatre. Ordered: the first match wins, so put the specific ones first.
 # Chains whose name alone settles the category: no search, no ATECO, same answer
 # every month. Checked before the generic trade words below.
 CHAIN_RULES = [
-    (r"conad|lidl|esselunga|carrefour|coop\b|eurospin|penny|pam\b|bennet|iper|"
-     r"in'?s|sigma|todis|aldi|famila|unisuper|sisa|cecchi|gabrielli|pim\b", "Spesa"),
-    (r"eni\b|eni\s?\d|q8|esso|tamoil|\bip\b|repsol|api\b|totalerg|tigros|"
-     r"distributore", "Trasporti"),
-    (r"trenitalia|italo|atac|flixbus|itabus|busitalia|uber|free now|taxi", "Trasporti"),
+    (r"conad|lidl|esselunga|carrefour|(?<!s)coop\b|eurospin|famila|unisuper|gabrielli|"
+     + _word("penny|pam|bennet|iper|ipermercat[oi]|in'?s|sigma|todis|aldi|sisa|cecchi|pim"),
+     "Spesa"),
+    (r"\bq8|tamoil|repsol|totalerg|tigros|distributore|" + _word("eni|esso|ip|api"), "Trasporti"),
+    (r"trenitalia|flixbus|itabus|busitalia|free now|taxi|"
+     + _word("italo|italotreno|atac|uber|ubereats"), "Trasporti"),
     (r"mcdonald|burger king|kfc|pizza hut|roadhouse|old wild west|wagamama", "Bar e ristoranti"),
     (r"netflix|spotify|disney|prime video|amazon prime|dazn|now tv|youtube premium|"
      r"apple\.com/bill|google one|opencode|openai|anthropic", "Abbonamenti"),
     (r"amazon", "Shopping"),
-    (r"zara|h&m|\bhm\b|mango|decathlon|zalando|shein|temu|aliexpress", "Abbigliamento"),
-    (r"ikea|leroy merlin|brico|obi\b|kasanova|jysk|maisons du monde|mondo convenienza",
-     "Casa e arredamento"),
-    (r"unieuro|mediaworld|euronics|apple store|samsung|comet\b", "Elettronica"),
+    (r"h&m|decathlon|zalando|aliexpress|" + _word("zara|hm|mango|shein|temu"), "Abbigliamento"),
+    (r"leroy merlin|\bbrico|kasanova|jysk|maisons du monde|mondo convenienza|"
+     + _word("ikea|obi"), "Casa e arredamento"),
+    (r"unieuro|mediaworld|euronics|apple store|samsung|" + _word("comet"), "Elettronica"),
     (r"prelievo|prelevamento|cash withdrawal|sportello automatico", "Contanti"),
 ]
 
 LITERAL_RULES = [
     (r"paga in \d+ rate|pagamento rateale|klarna|scalapay|soisy|affirm", "Pagamenti a rate"),
-    (r"ferramenta|brico|fai da te", "Shopping"),
+    (r"ferramenta|\bbrico|fai da te", "Shopping"),
     (r"tabaccheria|tabacchi|tobacco|smoking|sigarette", "Smoking"),
     (r"farmacia|parafarmacia", "Salute"),
-    (r"panificio|forno|pasticceria|gelateria|gelato", "Bar e ristoranti"),
+    (r"panificio|forno|pasticceria|gelateria|\bgelato", "Bar e ristoranti"),
     (r"macelleria|pescheria|enoteca|alimentari|gastronomia|salumeria", "Spesa"),
     (r"\bminimarket\b|\bsupermercato|\bsupermercati\b|\bdiscount\b|\bipermercato\b|"
      r"\bmarket\b", "Spesa"),
