@@ -8,3 +8,7 @@ One line per item. Open work is in `TODO.md`. Counts only: this repo is public.
   morning brief, ledger checks, docs. Ledger data corrected (8 bank rows moved to the Pocket, 1
   transfer restored, 5 ids cleaned): October and November reconcile. Fail2ban bans again, kernel
   updated, start at boot tested, restore drill passed. Branch `agents/audit_repair`.
+- Hermes updated from 0.22.5 to 1.1.0 after a rehearsal on an isolated copy. The Google skill is no
+  longer bundled upstream and now lives here with its installer. Fallback provider tested: it answers.
+- `~/jobs` is in the backup, `finance-ledger serve` is gone, and installers write below the agent's
+  home only as the agent.

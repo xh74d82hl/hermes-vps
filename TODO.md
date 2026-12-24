@@ -8,12 +8,10 @@ Updated: 2026-12-24.
 
 ## In progress: follow-up (approved 2026-12-24)
 
-- [ ] Remove `finance-ledger serve` and its recipes in `SETUP.md` and the finance skill.
-- [ ] Back up `~/jobs` of the agent user.
-- [ ] Store the patched Google skill here, with an installer.
-- [ ] Test the fallback model provider.
-- [ ] Update Hermes from 0.22.5 to the current stable: backup first, then re-check edited skills,
-      edge-tts, reminders and the briefs.
+- [ ] Morning brief: one command reads every calendar, and the text fits a personal account.
+- [ ] Second review of the fixes, then rewrite the public history and push.
+- [ ] After a few quiet days (from 2026-12-28): delete the copy of Hermes 0.22.5 and the audit
+      folder in `/root` on the box. The copy holds credentials.
 
 ## Finance
 
@@ -36,4 +34,3 @@ Updated: 2026-12-24.
 
 - [ ] Two things written on the box are only there: the `link-librarian` skill and the finance
       reference `merchant-classification.md`. Check them for personal data, then import or leave.
-- [ ] `hermes-remind list` hides `unscheduled` rows unless asked for all; `doctor.sh` reports them.
