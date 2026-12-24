@@ -105,7 +105,9 @@ Each of these prints one human line — `fatto: <testo>`, `posticipato a <quando
 
 - "fatto", "fatto grazie", "l'ho chiamato" → `hermes-remind done <ref>` (this also
   completes the Google Task). A distinctive word from the text is enough as
-  `<ref>`; use the `r-xxxx` id only if two reminders could match.
+  `<ref>`: it finds the reminder that still has to ring, and for `done` / `snooze` the one
+  that rang in the last 24 hours. If it prints `più promemoria corrispondono: ...`, ask
+  which one, then use its `r-xxxx` id from `hermes-remind list`. Never pass an empty `<ref>`.
 - "tra 10 minuti", "snooze", "ricordamelo dopo" → `hermes-remind snooze <ref> 10m`.
 - "annulla", "lascia perdere" → `hermes-remind rm <ref>`.
 - "che promemoria ho?", "cosa devo fare oggi?" → `hermes-remind list`.

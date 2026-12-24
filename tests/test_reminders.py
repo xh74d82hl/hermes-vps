@@ -245,5 +245,64 @@ class New(Sandbox):
         self.assertEqual(len(proc.stderr.splitlines()), 1, proc.stderr)
 
 
+class Resolve(Sandbox):
+    def fired(self, rid, text, **ago):
+        when = local(**{k: -v for k, v in ago.items()})
+        self.add(rid, text, when, "fired", fired_at=when.isoformat())
+
+    def test_pending_wins_over_old_and_recent_fired(self):
+        self.fired("r-aaaa", "chiamare il dentista", days=30)
+        self.fired("r-bbbb", "chiamare il dentista", hours=1)
+        self.add("r-cccc", "chiamare il dentista", local(hours=1))
+        self.ok("done", "dentista")
+        self.assertEqual([self.row(r)["status"] for r in ("r-aaaa", "r-bbbb", "r-cccc")],
+                         ["fired", "fired", "done"])
+
+    def test_done_and_snooze_take_the_latest_fired(self):
+        self.fired("r-aaaa", "chiamare il dentista", hours=1)
+        self.fired("r-bbbb", "chiamare il dentista", hours=5)
+        self.fired("r-cccc", "chiamare il dentista", days=3)
+        self.ok("snooze", "dentista", "10m")
+        self.assertEqual(self.row("r-aaaa")["status"], "pending")
+        self.ok("done", "dentista")
+        self.ok("done", "dentista")
+        self.assertEqual([self.row(r)["status"] for r in ("r-aaaa", "r-bbbb", "r-cccc")],
+                         ["done", "done", "fired"])
+        self.assertEqual(self.run_cli("done", "dentista").returncode, 1)
+
+    def test_a_reminder_just_reported_as_lost_can_be_snoozed(self):
+        self.add("r-aaaa", "chiamare il dentista", local(days=-2))
+        self.assertIn("Promemoria perso", self.ok("fire", "r-aaaa"))
+        self.ok("snooze", "dentista", "1h")
+        self.assertEqual(self.row("r-aaaa")["status"], "pending")
+
+    def test_rm_ignores_fired_rows(self):
+        self.fired("r-aaaa", "chiamare il dentista", hours=1)
+        self.assertEqual(self.run_cli("rm", "dentista").returncode, 1)
+        self.assertEqual(self.row("r-aaaa")["status"], "fired")
+
+    def test_exact_id_reaches_any_state(self):
+        self.fired("r-aaaa", "chiamare il dentista", days=30)
+        self.ok("done", "r-aaaa")
+        self.assertEqual(self.row("r-aaaa")["status"], "done")
+
+    def test_empty_ref_is_refused(self):
+        self.add("r-aaaa", "unico", local(hours=1))
+        for ref in ("", "  "):
+            for cmd in (["rm", ref], ["done", ref], ["snooze", ref, "10m"]):
+                self.assertEqual(self.run_cli(*cmd).returncode, 1)
+        self.assertEqual(self.row("r-aaaa")["status"], "pending")
+
+    def test_ambiguity_shows_time_and_text_never_ids(self):
+        self.add("r-aaaa", "chiamare il dentista", local(days=3))
+        self.add("r-aabb", "pagare il dentista", local(days=4))
+        for ref in ("dentista", "r-aa"):
+            proc = self.run_cli("rm", ref)
+            self.assertEqual(proc.returncode, 1)
+            self.assertNotRegex(proc.stderr, ID)
+            self.assertRegex(proc.stderr, r"\d\d:\d\d — chiamare il dentista")
+            self.assertRegex(proc.stderr, r"\d\d:\d\d — pagare il dentista")
+
+
 if __name__ == "__main__":
     unittest.main()

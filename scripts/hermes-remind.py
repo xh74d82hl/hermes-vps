@@ -51,6 +51,7 @@ DEFAULT_DELIVER = os.environ.get("HERMES_REMIND_DELIVER", "telegram")
 EVENT_MINUTES = 15
 LATE_MINUTES = 15
 STALE_HOURS = 24
+RECENT_HOURS = 24  # how long after ringing a word still means that reminder
 DATE_ONLY_HOUR = 9  # a Task with no hour rings in the morning, not at midnight
 
 SCHEMA = """
@@ -160,24 +161,32 @@ def new_id() -> str:
     return "r-" + secrets.token_hex(2)
 
 
-def resolve(conn: sqlite3.Connection, ref: str, *, pending_only: bool = False):
+def resolve(conn: sqlite3.Connection, ref: str, *, recent: bool = False):
+    """The row a reference means. Open reminders come first: a word shared with an old one
+    must reach the one that still has to ring. `recent` also accepts what just rang."""
     ref = ref.strip()
+    if not ref:
+        raise SystemExit("quale promemoria? serve una parola del testo")
     rows = [dict(r) for r in conn.execute("SELECT * FROM reminders").fetchall()]
-    if pending_only:
-        rows = [r for r in rows if r["status"] == "pending"]
-    exact = [r for r in rows if r["id"] == ref]
-    if exact:
-        return exact[0]
-    pref = [r for r in rows if r["id"].startswith(ref)]
-    if len(pref) == 1:
-        return pref[0]
-    text = [r for r in rows if ref.lower() in r["text"].lower()]
-    if len(text) == 1:
-        return text[0]
-    if not (pref or text):
+    for r in rows:
+        if r["id"] == ref:
+            return r
+    by_id = ref.startswith("r-") and len(ref) > 2
+    hits = [r for r in rows if ref.lower() in r["text"].lower() or (by_id and r["id"].startswith(ref))]
+    since = now() - timedelta(hours=RECENT_HOURS)
+    found = [r for r in hits if r["status"] == "pending"]
+    if not found:  # a failed snooze is still open: retrying it by word must work
+        found = [r for r in hits if r["status"] == "unscheduled" and parse_instant(r["at"]) > since]
+    if not found and recent:
+        rang = [r for r in hits if r["status"] in ("fired", "missed")
+                and r["fired_at"] and parse_instant(r["fired_at"]) > since]
+        found = sorted(rang, key=lambda r: parse_instant(r["fired_at"]), reverse=True)[:1]
+    if not found:
         raise SystemExit(f"nessun promemoria che corrisponde a {ref!r}")
-    names = ", ".join(f"{r['id']} ({r['text'][:40]}, {r['at'][:16]})" for r in (pref or text)[:6])
-    raise SystemExit(f"{ref!r} è ambiguo: {names}")
+    if len(found) > 1:  # this line can reach the chat: time and text, never ids
+        names = "; ".join(f"{human_when(parse_instant(r['at']))} — {r['text'][:40]}" for r in found[:6])
+        raise SystemExit(f"più promemoria corrispondono: {names}")
+    return found[0]
 
 
 # --------------------------------------------------------------------------- google
@@ -470,7 +479,7 @@ def cmd_list(args) -> None:
 
 def cmd_done(args) -> None:
     conn = db()
-    row = resolve(conn, args.ref)
+    row = resolve(conn, args.ref, recent=True)
     notes = []
     if row["task_id"]:
         try:
@@ -490,7 +499,7 @@ def cmd_done(args) -> None:
 
 def cmd_snooze(args) -> None:
     conn = db()
-    row = resolve(conn, args.ref, pending_only=False)
+    row = resolve(conn, args.ref, recent=True)
     at = now() + parse_duration(args.duration)
     remove_job(row["id"])
     job = create_job(row["id"], row["text"], at, args.deliver or DEFAULT_DELIVER)
