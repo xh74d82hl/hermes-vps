@@ -26,6 +26,7 @@ finance-ledger detect "<percorso>"
 |---|---|---|
 | `type: statement` | estratto conto riconosciuto | passa alla skill `finance`: `finance-ledger ingest`, senza chiedere nulla |
 | `type: statement-unparsed` | sembra un estratto ma il parser non lo legge | dillo, allega l'anteprima, chiedi conferma prima di qualsiasi altra cosa |
+| `type: unreadable` | il PDF non si apre: danneggiato, protetto da password, o non è un PDF | dillo in una riga con il campo `error`, chiedi di rimandarlo senza password o come screenshot, e fermati: niente ingest, niente ipotesi sul contenuto |
 | `type: document` | tutto il resto: fattura, contratto, prenotazione, ricevuta | vai al punto 2 |
 
 Per i link non c'è `detect`: usa `web_extract` (o `curl`) e leggi il contenuto.
