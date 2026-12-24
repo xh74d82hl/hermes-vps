@@ -38,14 +38,13 @@ if [ -f "$STAMP" ]; then
     exit 0
   fi
 fi
-printf '%s\n' "$NOW" > "$STAMP" 2>/dev/null || true
 
 # The last lines of the journal are what make an alert actionable.
 TAIL="$(journalctl -u "$UNIT" -n 8 --no-pager -o cat 2>/dev/null | tail -8)"
 
 MSG="$(printf '🔴 %s failed on %s\n\n%s' "$UNIT" "$(hostname)" "${TAIL:-no journal output}")"
 
-if ! curl -fsS --max-time 20 \
+if ! curl -fsS --max-time 20 --retry 3 --retry-all-errors \
   -X POST "https://api.telegram.org/bot${ALERT_BOT_TOKEN}/sendMessage" \
   --data-urlencode "chat_id=${ALERT_CHAT_ID}" \
   --data-urlencode "text=${MSG}" \
@@ -53,4 +52,6 @@ if ! curl -fsS --max-time 20 \
   log "telegram sendMessage failed"
   exit 1
 fi
+# Stamp only what was delivered: a failed send must not silence the next alert.
+printf '%s\n' "$NOW" > "$STAMP" 2>/dev/null || true
 log "alert sent for $UNIT"
