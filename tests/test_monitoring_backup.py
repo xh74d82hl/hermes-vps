@@ -1,0 +1,174 @@
+"""The nightly backup that setup-backup.sh generates: one bad input must not cost the night."""
+
+import os
+import signal
+import sqlite3
+import subprocess
+import time
+import unittest
+from pathlib import Path
+
+from monitoring.sandbox import Sandbox
+
+HEARTBEAT = "https://heartbeat.invalid/x"
+RESTIC = """#!/bin/bash
+printf '%s\\n' "$*" >> "$LOG/restic"
+[ -z "${RESTIC_SLEEP:-}" ] || sleep "$RESTIC_SLEEP"
+exit "${RESTIC_RC:-0}"
+"""
+
+
+def make_db(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as con:
+        con.execute("CREATE TABLE t (x)")
+        con.execute("INSERT INTO t VALUES (42)")
+    con.close()
+
+
+class BackupTest(unittest.TestCase):
+    def setUp(self):
+        self.box = Sandbox()
+        self.addCleanup(self.box.close)
+        self.box.stub("id", "#!/bin/bash\necho 0\n")  # setup-backup.sh wants root
+        self.box.stub("restic", RESTIC)
+        self.box.write("etc/hermes-backup.env", f"HEARTBEAT_URL={HEARTBEAT}\n")
+        self.dumps = self.box.root / "var/backups/hermes-dbs"
+        make_db(self.box.hermes / "state.db")
+        make_db(self.box.hermes / "finance/finance.db")
+
+    def generate(self, extra: str = "") -> Path:
+        """Render through the same DESTDIR contract verify-deploy.sh uses."""
+        setup = self.box.script("setup-backup.sh")
+        self.box.write("opt/hermes-vps/vars.env", f'AGENT_USER=hermes\nBACKUP_EXTRA_PATHS="{extra}"\n')
+        for unit in ("hermes-backup.service", "hermes-backup.timer"):
+            self.box.write(f"opt/hermes-vps/systemd/{unit}", "")
+        dest = self.box.root / "dest"
+        run = self.box.run(setup, DESTDIR=str(dest))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        out = dest / "usr/local/sbin/hermes-backup"
+        self.assertEqual(out.stat().st_mode & 0o777, 0o700)
+        return out
+
+    def pings(self) -> list[str]:
+        return [line.split()[-1].removeprefix(HEARTBEAT) for line in self.box.log("curl").splitlines()]
+
+    def assertFailedOnce(self, run, *named):
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual(self.pings(), ["/start", "/fail"])
+        for name in named:
+            self.assertIn(name, run.stderr.splitlines()[-1])
+
+    def test_all_good(self):
+        extra = self.box.write("home/hermes/cv/cv.tex", "x").parent
+        run = self.box.run(self.generate(str(extra)))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.pings(), ["/start", ""])
+        self.assertEqual(self.box.log("restic").count("backup "), 1)
+        self.assertTrue(self.box.log("restic").rstrip().endswith(f"{self.dumps} {extra}"))
+        self.assertEqual(sorted(p.name for p in self.dumps.iterdir()),
+                         ["finance_finance.db.dump", "state.db.dump"])
+        for dump in self.dumps.iterdir():
+            self.assertEqual(dump.stat().st_mode & 0o777, 0o600)
+            with sqlite3.connect(dump) as con:
+                self.assertEqual(con.execute("SELECT x FROM t").fetchall(), [(42,)])
+            con.close()
+
+    def test_corrupt_database_does_not_cancel_the_night(self):
+        self.box.write("home/hermes/.hermes/aaa.db", "not a database, " * 100)
+        run = self.box.run(self.generate())
+        self.assertEqual(self.box.log("restic").count("backup "), 1)
+        self.assertTrue((self.dumps / "state.db.dump").exists())
+        self.assertTrue((self.dumps / "finance_finance.db.dump").exists())
+        self.assertFailedOnce(run, "aaa.db")
+
+    def test_missing_extra_path_is_reported(self):
+        run = self.box.run(self.generate(f"{self.box.root}/gone"))
+        self.assertEqual(self.box.log("restic").count("backup "), 1)
+        self.assertNotIn("/gone", self.box.log("restic"))
+        self.assertFailedOnce(run, f"{self.box.root}/gone")
+
+    def test_restic_failure_is_reported_once(self):
+        run = self.box.run(self.generate(), RESTIC_RC="3")
+        self.assertFailedOnce(run, "restic")
+
+    def test_every_failure_is_named(self):
+        self.box.write("home/hermes/.hermes/aaa.db", "not a database, " * 100)
+        run = self.box.run(self.generate("/nonexistent-extra"), RESTIC_RC="1")
+        self.assertFailedOnce(run, "aaa.db", "/nonexistent-extra", "restic")
+
+    def test_dump_of_a_deleted_database_is_removed(self):
+        self.dumps.mkdir(parents=True)
+        (self.dumps / "old.db.dump").write_text("x")
+        (self.dumps / "notes.txt").write_text("x")
+        run = self.box.run(self.generate())
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(sorted(p.name for p in self.dumps.iterdir()),
+                         ["finance_finance.db.dump", "notes.txt", "state.db.dump"])
+
+    def test_dump_of_a_database_that_fails_tonight_is_kept(self):
+        self.dumps.mkdir(parents=True)
+        make_db(self.dumps / "aaa.db.dump")
+        self.box.write("home/hermes/.hermes/aaa.db", "not a database, " * 100)
+        self.assertFailedOnce(self.box.run(self.generate()), "aaa.db")
+        self.assertTrue((self.dumps / "aaa.db.dump").exists())
+
+    def test_nothing_is_removed_when_no_database_is_found(self):
+        self.dumps.mkdir(parents=True)
+        (self.dumps / "old.db.dump").write_text("x")
+        (self.box.hermes / "state.db").unlink()
+        (self.box.hermes / "finance/finance.db").unlink()
+        self.box.run(self.generate())
+        self.assertTrue((self.dumps / "old.db.dump").exists())
+
+    @unittest.skipIf(os.getuid() == 0, "root reads every directory")
+    def test_nothing_is_removed_when_the_scan_is_incomplete(self):
+        self.dumps.mkdir(parents=True)
+        (self.dumps / "hidden_old.db.dump").write_text("x")
+        make_db(self.box.hermes / "hidden/old.db")
+        (self.box.hermes / "hidden").chmod(0)
+        run = self.box.run(self.generate())
+        self.assertEqual(self.box.log("restic").count("backup "), 1)
+        self.assertFailedOnce(run)
+        self.assertTrue((self.dumps / "hidden_old.db.dump").exists())
+
+    def test_start_timeout_reports_fail_once(self):
+        script = self.generate()
+        proc = subprocess.Popen(["bash", str(script)], env={**self.box.env, "RESTIC_SLEEP": "30"},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+        for _ in range(100):
+            if self.box.log("restic"):
+                break
+            time.sleep(0.05)
+        os.killpg(proc.pid, signal.SIGTERM)  # systemd signals the whole cgroup
+        self.assertNotEqual(proc.wait(timeout=20), 0)
+        self.assertEqual(self.pings(), ["/start", "/fail"])
+
+    def test_locked_database_gets_time(self):
+        self.assertIn(".timeout 30000", self.generate().read_text(encoding="utf-8"))
+
+    def test_printed_test_command_works(self):
+        # Run what the installer tells the owner to paste, with a restic that wants credentials.
+        self.box.write("etc/hermes-backup.env", "RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=p\n")
+        self.box.stub("systemctl", '#!/bin/bash\necho "$*" >> "$LOG/systemctl"\n')
+        self.box.stub("restic", '#!/bin/bash\n[ -n "$RESTIC_REPOSITORY" ] && [ -n "$RESTIC_PASSWORD" ]'
+                                ' && [ "$*" = snapshots ] && echo listed\n')
+        setup = self.box.script("setup-backup.sh").read_text(encoding="utf-8")
+        hint, = (line for line in setup.splitlines() if line.startswith('echo "Test now: '))
+        printed = self.box.run("-c", hint).stdout.removeprefix("Test now: ")
+        run = self.box.run("-c", printed)
+        self.assertEqual((run.returncode, run.stdout), (0, "listed\n"), printed + run.stderr)
+        self.assertEqual(self.box.log("systemctl"), "start hermes-backup.service\n")
+
+    def test_reinstall_does_not_truncate_the_running_script(self):
+        out = self.generate()
+        with out.open(encoding="utf-8") as running:
+            before = out.read_text(encoding="utf-8")
+            self.generate("/another")
+            self.assertEqual(running.read(), before)
+        self.assertIn("/another", out.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

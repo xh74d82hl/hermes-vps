@@ -4,5 +4,8 @@ OnFailure=hermes-alert@%n.service
 
 [Service]
 Type=oneshot
+# oneshot has no start timeout by default: a hang would never fail, so never alert.
+# Longer than the other jobs because it downloads a whole snapshot.
+TimeoutStartSec=30min
 ExecStart=/usr/local/sbin/hermes-restore-drill
 Nice=10

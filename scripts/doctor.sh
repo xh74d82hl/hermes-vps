@@ -23,17 +23,30 @@ printf '  %s | %s | load %s\n' "$(hostname)" "$(. /etc/os-release && echo "$PRET
 free -h | sed -n '1,2p' | sed 's/^/  /'
 df -h / | tail -1 | sed 's/^/  /'
 [ -n "$(swapon --show 2>/dev/null)" ] && ok "swap active" || bad "no swap"
+if [ -e /run/reboot-required ]; then
+  # Birth, not mtime: every new kernel package rewrites the file and would restart the count.
+  REBOOT_SINCE="$(stat -c %W /run/reboot-required 2>/dev/null || true)"
+  case "$REBOOT_SINCE" in ''|0|*[!0-9]*) REBOOT_SINCE="$(stat -c %Y /run/reboot-required)" ;; esac
+  warn "reboot required for $(( ( $(date +%s) - REBOOT_SINCE ) / 86400 )) day(s) (running kernel $(uname -r))"
+else
+  ok "no reboot pending"
+fi
 
 head_ "SSH hardening"
-if [ -f /etc/ssh/sshd_config.d/00-hardening.conf ]; then
-  ok "hardening drop-in present"
-  grep -qi '^PasswordAuthentication no' /etc/ssh/sshd_config.d/00-hardening.conf \
-    && ok "password auth disabled" || bad "password auth still enabled"
-  grep -qi '^PermitRootLogin no' /etc/ssh/sshd_config.d/00-hardening.conf \
-    && ok "root login disabled" || warn "root login not disabled"
-else
-  warn "no /etc/ssh/sshd_config.d/00-hardening.conf"
-fi
+# Ask sshd, not the drop-in: the first value it reads wins, so a file can say "no" and lose.
+SSHD_CONF="$(sshd -T 2>/dev/null || true)"
+sshd_off() { # keyword, label
+  local value
+  value="$(awk -v k="$1" '$1 == k { print $2; exit }' <<< "$SSHD_CONF")"
+  case "$value" in
+    no) ok "$2 disabled" ;;
+    '') bad "$2: cannot read the effective setting (sshd -T)" ;;
+    *) bad "$2 not disabled (effective value: $value)" ;;
+  esac
+}
+sshd_off passwordauthentication "password auth"
+sshd_off permitrootlogin "root login"
+sshd_off kbdinteractiveauthentication "keyboard-interactive auth"
 
 head_ "Firewall"
 if command -v ufw >/dev/null 2>&1; then
@@ -45,6 +58,32 @@ if command -v ufw >/dev/null 2>&1; then
   esac
 else
   warn "ufw not installed"
+fi
+
+head_ "fail2ban"
+F2B_LOG=/var/log/fail2ban.log
+if ! command -v fail2ban-client >/dev/null 2>&1; then
+  warn "fail2ban not installed"
+elif ! systemctl is-active --quiet fail2ban 2>/dev/null; then
+  bad "fail2ban installed but not active"
+else
+  ok "fail2ban active"
+  # Active is not enough: with a missing tool every ban fails and the service stays up.
+  # Count since the last start, so a repaired box goes green; unknown start = whole log.
+  F2B_TS="$(systemctl show fail2ban -p ActiveEnterTimestamp --value --timestamp=unix 2>/dev/null || true)"
+  case "$F2B_TS" in
+    @[0-9]*) F2B_SINCE="$(date -d "$F2B_TS" '+%F %T')" ;;
+    *) F2B_SINCE="" ;;
+  esac
+  if [ -r "$F2B_LOG" ]; then
+    # The log can be large: grep first, then compare the timestamps (they sort as text).
+    F2B_BAD="$(grep -aF 'Failed to execute ban' "$F2B_LOG" \
+      | LC_ALL=C awk -v since="$F2B_SINCE" '($1 " " $2) >= since { n++ } END { print n+0 }')"
+    [ "$F2B_BAD" -eq 0 ] && ok "no failed bans since fail2ban started" \
+      || bad "$F2B_BAD ban(s) failed since fail2ban started (see $F2B_LOG, fix, restart fail2ban)"
+  else
+    warn "cannot read $F2B_LOG: fail2ban may be banning nobody"
+  fi
 fi
 
 head_ "Users"
@@ -67,8 +106,11 @@ fi
 as_agent 'hermes config check 2>&1 | grep -E "Config version" ' | sed 's/^/  /'
 
 head_ "Secrets permissions"
-for f in "$AGENT_HOME/.hermes/.env" "$AGENT_HOME/.hermes/google_token.json" \
-         "$AGENT_HOME/.hermes/google_client_secret.json" /etc/hermes-backup.env; do
+mapfile -d '' -t BANK_FILES < <(find "$AGENT_HOME/.hermes/enablebanking" -type f -print0 2>/dev/null)
+for f in "$AGENT_HOME/.hermes/.env" "$AGENT_HOME/.hermes/auth.json" \
+         "$AGENT_HOME/.hermes/google_token.json" "$AGENT_HOME/.hermes/google_client_secret.json" \
+         "$AGENT_HOME/.hermes/finance/finance.db" "${BANK_FILES[@]}" \
+         /etc/hermes-backup.env /etc/hermes-alert.env; do
   [ -e "$f" ] || continue
   mode="$(stat -c '%a' "$f")"
   case "$mode" in
@@ -79,7 +121,8 @@ done
 
 head_ "Voice"
 command -v ffmpeg >/dev/null 2>&1 && ok "ffmpeg $(ffmpeg -version | head -1 | awk '{print $3}')" || warn "ffmpeg missing (voice bubbles need it)"
-PY=""; for p in "$AGENT_HOME"/.hermes/tools/python-*/bin/python3; do [ -x "$p" ] && PY="$p"; done
+# Version order: the glob puts 3.14.10 before 3.14.9.
+PY="$(for p in "$AGENT_HOME"/.hermes/tools/python-*/bin/python3; do [ -x "$p" ] && echo "$p"; done | sort -V | tail -n 1)"
 if [ -n "$PY" ] && sudo -u "$AGENT_USER" "$PY" -c 'import edge_tts' >/dev/null 2>&1; then
   ok "edge-tts importable in the gateway interpreter"
 else
@@ -118,6 +161,36 @@ if [ -x /usr/local/bin/hermes-remind ]; then
   case "$REM_UNSCHED" in ''|*[!0-9]*) REM_UNSCHED=0 ;; esac
   [ "$REM_UNSCHED" -eq 0 ] && ok "no unscheduled reminders" \
     || bad "$REM_UNSCHED reminder(s) without a cron job (run: hermes-remind reconcile)"
+  # "pending" only says what the database believes: check the clock and the cron jobs too.
+  # Counts only, never texts: these lines end up in the weekly Telegram digest.
+  REM_COUNTS="$(as_agent 'python3 -I -' 2>/dev/null <<'PY'
+import datetime, json, pathlib, sqlite3
+
+home = pathlib.Path.home() / ".hermes"
+try:
+    data = json.loads((home / "cron/jobs.json").read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    data = []  # no readable jobs: every pending reminder is without one
+jobs = data.get("jobs", []) if isinstance(data, dict) else data
+names = {job.get("name") for job in jobs if isinstance(job, dict)}
+limit = datetime.datetime.now().astimezone() - datetime.timedelta(minutes=15)
+late = orphan = 0
+if (home / "reminders.db").exists():
+    con = sqlite3.connect((home / "reminders.db").as_uri() + "?mode=ro", uri=True)
+    for rid, at in con.execute("SELECT id, at FROM reminders WHERE status = 'pending'"):
+        late += datetime.datetime.fromisoformat(at).astimezone() < limit
+        orphan += f"remind:{rid}" not in names
+print(late, orphan)
+PY
+)"
+  case "$REM_COUNTS" in
+    [0-9]*' '[0-9]*)
+      [ "${REM_COUNTS% *}" -eq 0 ] && ok "no overdue reminders" \
+        || bad "${REM_COUNTS% *} pending reminder(s) overdue by more than 15 minutes (check: hermes cron doctor)"
+      [ "${REM_COUNTS#* }" -eq 0 ] && ok "every pending reminder has a cron job" \
+        || bad "${REM_COUNTS#* } pending reminder(s) without a cron job (run: hermes-remind reconcile)" ;;
+    *) bad "cannot read the reminders database" ;;
+  esac
 else
   warn "hermes-remind not installed (run scripts/install-reminders.sh)"
 fi

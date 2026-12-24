@@ -16,9 +16,13 @@ fi
 OUT="$DESTDIR/usr/local/sbin/hermes-backup"
 mkdir -p "$(dirname "$OUT")"
 
-cat > "$OUT" <<EOF
+# Written aside and installed whole: truncating the live script would break a running backup.
+GEN="$(mktemp)"
+trap 'rm -f "$GEN"' EXIT
+cat > "$GEN" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077  # the dumps hold the agent's memory and the ledger
 set -a; . /etc/hermes-backup.env; set +a
 # Dead-man's switch: a VPS that is off cannot send you a Telegram alert, so the backup
 # checks in with an external service every night and SILENCE is the alarm.
@@ -26,26 +30,57 @@ set -a; . /etc/hermes-backup.env; set +a
 HEARTBEAT="\${HEARTBEAT_URL:-}"
 hb() { [ -n "\$HEARTBEAT" ] && curl -fsS -m 10 --retry 2 "\$1" >/dev/null 2>&1 || true; }
 hb "\$HEARTBEAT/start"
-trap 'hb "\$HEARTBEAT/fail"' ERR
+# EXIT, not ERR: a collected failure, a crash and a timeout all end here, exactly once.
+trap '[ "\$?" -eq 0 ] || hb "\$HEARTBEAT/fail"' EXIT
+trap 'exit 1' INT TERM
 SRC="/home/$AGENT_USER/.hermes"
 DUMP=/var/backups/hermes-dbs
 mkdir -p "\$DUMP"; chmod 700 "\$DUMP"
 # Consistent copies of live SQLite DBs (WAL-safe).
 # NOTE: the copy gets a .dump suffix on purpose — the *.db exclude below would otherwise
 # drop the dumps too, and you would back up the config but not the actual memory/state.
-find "\$SRC" -name '*.db' -not -path '*/hermes-agent/*' 2>/dev/null | while read -r db; do
+# Failures are collected, not fatal: one bad database must not cost the whole night.
+failed=()
+declare -A known=()
+scan=ok
+mapfile -d '' -t dbs < <(find "\$SRC" -name '*.db' -not -path '*/hermes-agent/*' -print0)
+wait "\$!" || { scan=incomplete; failed+=("database scan"); }
+for db in "\${dbs[@]}"; do
   out="\$DUMP/\$(echo "\${db#\$SRC/}" | tr '/' '_').dump"
-  sqlite3 "\$db" ".backup '\$out'"
+  known["\$out"]=1
+  # Wait for a writer to finish; chmod because dumps from older versions were 0644.
+  if sqlite3 "\$db" ".timeout 30000" ".backup '\$out'"; then chmod 600 "\$out"
+  else failed+=("database \${db#\$SRC/}"); fi
 done
-restic backup \${RESTIC_EXTRA_ARGS:-} --tag hermes \\
+extra=()
+for d in ${BACKUP_EXTRA_PATHS:-}; do
+  if [ -e "\$d" ]; then extra+=("\$d"); else failed+=("missing extra path \$d"); fi
+done
+if restic backup \${RESTIC_EXTRA_ARGS:-} --tag hermes \\
   --exclude "\$SRC/hermes-agent" --exclude "\$SRC/tools" --exclude "\$SRC/installs" \\
   --exclude "\$SRC/logs" --exclude "\$SRC/cache" --exclude "\$SRC/image_cache" \\
   --exclude "\$SRC/audio_cache" \\
   --exclude '*.db' --exclude '*.db-wal' --exclude '*.db-shm' \\
-  "\$SRC" "\$DUMP" \$(for d in ${BACKUP_EXTRA_PATHS:-}; do [ -e "\$d" ] && echo "\$d"; done)
+  "\$SRC" "\$DUMP" "\${extra[@]}"; then
+  # Drop dumps of deleted databases, but only after a full scan and once they are in a snapshot.
+  if [ "\$scan" = ok ] && [ "\${#dbs[@]}" -gt 0 ]; then
+    for old in "\$DUMP"/*.dump; do
+      if [ -f "\$old" ] && [ -z "\${known["\$old"]:-}" ]; then
+        echo "removing \$old: its database is gone"
+        rm -f -- "\$old"
+      fi
+    done
+  fi
+else
+  failed+=("restic (exit \$?)")
+fi
+if [ "\${#failed[@]}" -gt 0 ]; then
+  echo "backup FAILED:\$(printf ' %s;' "\${failed[@]}")" >&2
+  exit 1
+fi
 hb "\$HEARTBEAT"
 EOF
-chmod 700 "$OUT"
+install -m 700 "$GEN" "$OUT"
 
 mkdir -p "$DESTDIR/etc/systemd/system"
 cp "$HERE/systemd/hermes-backup.service" "$HERE/systemd/hermes-backup.timer" "$DESTDIR/etc/systemd/system/"
@@ -59,7 +94,7 @@ systemctl daemon-reload
 set -a; . /etc/hermes-backup.env; set +a
 restic snapshots >/dev/null 2>&1 || restic init
 systemctl enable --now hermes-backup.timer
-echo "Test now: sudo systemctl start hermes-backup.service && sudo restic -r \$RESTIC_REPOSITORY snapshots"
+echo "Test now: sudo systemctl start hermes-backup.service && sudo bash -c 'set -a; . /etc/hermes-backup.env; set +a; restic snapshots'"
 echo "SAVE RESTIC_PASSWORD in your password manager: without it the backup is unrecoverable."
 if grep -q '^HEARTBEAT_URL=.' /etc/hermes-backup.env 2>/dev/null; then
   echo "Heartbeat: configured — silence from the external service now means the VPS is dead."

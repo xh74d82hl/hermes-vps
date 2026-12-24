@@ -13,7 +13,7 @@ CHAT="$(grep -m1 '^TELEGRAM_HOME_CHANNEL=' "$ENV_FILE" | cut -d= -f2-)"
 BODY="$(cat)"
 [ -n "${BODY//[[:space:]]/}" ] || exit 0
 
-curl -fsS --max-time 25 -X POST "https://api.telegram.org/bot${TOKEN}/sendMessage" \
+curl -fsS --max-time 25 --retry 3 --retry-all-errors -X POST "https://api.telegram.org/bot${TOKEN}/sendMessage" \
   --data-urlencode "chat_id=${CHAT}" \
   --data-urlencode "text=${BODY}" \
   --data-urlencode "disable_web_page_preview=true" >/dev/null
