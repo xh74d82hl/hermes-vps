@@ -6,8 +6,8 @@ import unittest
 
 from installers.box import SKILLS, Box
 
-SKILLS_OF = {"install-finance": ("finance", "intake"), "install-reminders": ("reminders", "voice-brief"),
-             "install-google": ("google-workspace",)}
+SKILLS_OF = {"install-finance": ("finance", "intake", "link-librarian"),
+             "install-reminders": ("reminders", "voice-brief"), "install-google": ("google-workspace",)}
 GOOGLE = f"{SKILLS}/google-workspace"
 
 
