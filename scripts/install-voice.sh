@@ -40,7 +40,8 @@ if [ -z "$PY" ]; then
   exit 1
 fi
 echo "using: $PY"
-"$PY" --version
+# As the agent: these binaries are its own, so root must never run them.
+sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$PY" --version
 
 log "Installing edge-tts into that interpreter"
 UV=""
@@ -63,7 +64,8 @@ chown "$AGENT_USER" "$TMP"   # the smoke test runs as the agent user; this dir i
 trap 'rm -rf "$TMP"' EXIT
 sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$PY" -m edge_tts --voice it-IT-ElsaNeural \
   --text "Ciao, il test vocale funziona." --write-media "$TMP/a.mp3" >/dev/null
-ffmpeg -y -loglevel error -i "$TMP/a.mp3" -c:a libopus -b:a 48k "$TMP/a.ogg"
+# Also as the agent: it owns $TMP, so root would follow a link planted at a.ogg.
+sudo -u "$AGENT_USER" ffmpeg -y -loglevel error -i "$TMP/a.mp3" -c:a libopus -b:a 48k "$TMP/a.ogg"
 echo "OK: $(ls -l "$TMP/a.ogg" | awk '{print $5}') bytes of Ogg/Opus"
 
 cat <<EOF
