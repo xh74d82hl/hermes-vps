@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Daily thresholds. Silent unless something is actually wrong, so it never becomes noise.
+# A gateway, backup, bank or Google input it cannot read is reported too, never skipped.
 set -uo pipefail
 
 AGENT_USER="hermes"
@@ -8,7 +9,6 @@ ENVF="/etc/hermes-backup.env"
 RSS_LIMIT_MB=700
 DISK_LIMIT=85
 MEM_LIMIT_MB=250
-TOKEN_AGE_LIMIT_D=6
 BANK_CONSENT_WARN_D=21
 msgs=()
 
@@ -32,13 +32,14 @@ DISK="$(df -P / | awk 'NR==2 {gsub("%","",$5); print $5}')"
 MEM="$(free -m | awk '/^Mem:/ {print $7}')"
 [ "${MEM:-9999}" -le "$MEM_LIMIT_MB" ] && msgs+=("Memoria disponibile ${MEM} MB (soglia ${MEM_LIMIT_MB})")
 
+ACTIVE="$(as_agent 'systemctl --user is-active hermes-gateway' 2>/dev/null)"
 RSS="$(gateway_anon_mb)"
 case "$RSS" in
-  ''|*[!0-9]*) ;;
+  # A stopped gateway has no memory to read, and it gets its own message below.
+  ''|*[!0-9]*) [ "$ACTIVE" = "active" ] && msgs+=("Memoria del gateway non leggibile") ;;
   *) [ "$RSS" -ge "$RSS_LIMIT_MB" ] && msgs+=("Gateway a ${RSS} MB (soglia ${RSS_LIMIT_MB})") ;;
 esac
 
-ACTIVE="$(as_agent 'systemctl --user is-active hermes-gateway' 2>/dev/null)"
 [ "$ACTIVE" = "active" ] || msgs+=("Gateway non attivo: ${ACTIVE:-sconosciuto}")
 
 if [ -r "$ENVF" ] && command -v restic >/dev/null 2>&1; then
@@ -54,11 +55,13 @@ print(int((datetime.datetime.now(datetime.timezone.utc) - t).total_seconds() // 
     ''|*[!0-9]*) msgs+=("Backup: non riesco a leggere l'ultimo snapshot") ;;
     *) [ "$AGE" -gt 26 ] && msgs+=("Backup fermo da ${AGE}h (soglia 26h)") ;;
   esac
+else
+  msgs+=("Backup non verificabile: configurazione non leggibile o restic non installato")
 fi
 
 # bank consent: warn before it expires, with the renewal procedure
 SESS="$AGENT_HOME/.hermes/enablebanking/session.json"
-if [ -r "$SESS" ]; then
+if [ -e "$SESS" ]; then
   LEFT="$(python3 -c '
 import datetime, json, sys
 try:
@@ -71,17 +74,16 @@ except Exception:
     pass
 ' "$SESS" 2>/dev/null)"
   case "${LEFT:-}" in
-    ''|*[!0-9-]*) ;;
+    ''|*[!0-9-]*) msgs+=("Consenso bancario non verificabile: nella sessione manca una scadenza valida") ;;
     *) [ "$LEFT" -le "$BANK_CONSENT_WARN_D" ] && \
          msgs+=("Consenso bancario in scadenza tra ${LEFT} giorni: finance-ledger bank-auth, poi bank-session <codice>") ;;
   esac
 fi
 
+# The file's age says nothing: every refresh rewrites it. Ask Google, as the digest does.
 TOK="$AGENT_HOME/.hermes/google_token.json"
-if [ -f "$TOK" ]; then
-  AGE_D=$(( ( $(date +%s) - $(stat -c %Y "$TOK") ) / 86400 ))
-  [ "$AGE_D" -ge "$TOKEN_AGE_LIMIT_D" ] && \
-    msgs+=("Token Google aggiornato ${AGE_D} giorni fa: se l'app OAuth è in Testing scade al settimo")
+if [ -f "$TOK" ] && ! as_agent 'hermes-python ~/.hermes/skills/productivity/google-workspace/scripts/setup.py --check' >/dev/null 2>&1; then
+  msgs+=("Token Google: verifica fallita, se persiste riautorizza (setup.py --auth-url)")
 fi
 
 if [ "${#msgs[@]}" -gt 0 ]; then

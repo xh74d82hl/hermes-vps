@@ -1,0 +1,94 @@
+"""resource-guard.sh: silent when healthy, and an input it cannot read is not healthy."""
+
+import datetime
+import json
+import os
+import shutil
+import unittest
+
+from monitoring.sandbox import Sandbox
+
+
+def in_days(days: int) -> str:
+    when = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days, hours=1)
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class GuardTest(unittest.TestCase):
+    def setUp(self):
+        self.box = Sandbox()
+        self.addCleanup(self.box.close)
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        self.box.stub("restic", f"#!/bin/bash\necho '{json.dumps([{'time': now}])}'\n")
+        self.box.stub("df", "#!/bin/bash\nprintf 'h\\n/dev/x 1 1 1 10%% /\\n'\n")
+        self.box.stub("free", "#!/bin/bash\necho 'Mem: 1 1 1 1 1 4000'\n")
+        self.box.stub("hermes-python", '#!/bin/bash\nexit "${GOOGLE_RC:-0}"\n')
+        self.box.write("etc/hermes-backup.env", "X=1\n")
+        self.box.write("home/hermes/.hermes/google_token.json", "{}")
+        self.session({"access": {"valid_until": in_days(90)}})
+        self.gateway(os.getpid())
+        self.script = self.box.script("resource-guard.sh")
+
+    def session(self, data) -> None:
+        self.box.write("home/hermes/.hermes/enablebanking/session.json", json.dumps(data))
+
+    def gateway(self, pid: int, state: str = "active") -> None:
+        self.box.stub("systemctl", f'#!/bin/bash\ncase "$*" in *MainPID*) echo {pid} ;; '
+                                   f"*is-active*) echo {state} ;; esac\n")
+
+    def guard(self, **env) -> list[str]:
+        run = self.box.run(self.script, **env)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return [line for line in self.box.log("notify").splitlines() if line.startswith("- ")]
+
+    def assertOneMessage(self, messages, text):
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn(text, messages[0])
+
+    def test_silent_when_healthy(self):
+        self.assertEqual(self.guard(), [])
+        self.assertEqual(self.box.log("notify"), "")
+
+    def test_unused_features_are_silent(self):
+        shutil.rmtree(self.box.hermes / "enablebanking")
+        (self.box.hermes / "google_token.json").unlink()
+        self.assertEqual(self.guard(GOOGLE_RC="1"), [])
+
+    def test_gateway_memory_unreadable(self):
+        self.gateway(0)
+        self.assertOneMessage(self.guard(), "Memoria del gateway non leggibile")
+
+    def test_stopped_gateway_is_one_message(self):
+        self.gateway(0, "inactive")
+        self.assertOneMessage(self.guard(), "Gateway non attivo: inactive")
+
+    def test_backup_configuration_missing(self):
+        (self.box.root / "etc/hermes-backup.env").unlink()
+        self.assertOneMessage(self.guard(), "Backup non verificabile")
+
+    @unittest.skipIf(shutil.which("restic"), "the real restic is on the PATH")
+    def test_restic_missing(self):
+        (self.box.root / "bin/restic").unlink()
+        self.assertOneMessage(self.guard(), "Backup non verificabile")
+
+    def test_bank_session_without_a_valid_date(self):
+        for data in ({}, {"access": {"valid_until": "soon"}}, {"access": {"valid_until": "2030-01-01"}}, []):
+            with self.subTest(data=data):
+                (self.box.root / "log/notify").unlink(missing_ok=True)
+                self.session(data)
+                self.assertOneMessage(self.guard(), "Consenso bancario non verificabile")
+
+    def test_bank_consent_about_to_expire(self):
+        self.session({"access": {"valid_until": in_days(10)}})
+        self.assertOneMessage(self.guard(), "Consenso bancario in scadenza tra 10 giorni")
+
+    def test_google_token_age_does_not_matter(self):
+        os.utime(self.box.hermes / "google_token.json", (0, 0))
+        self.assertEqual(self.guard(), [])
+
+    def test_google_check_fails(self):
+        self.assertOneMessage(self.guard(GOOGLE_RC="1"), "Google")
+
+
+if __name__ == "__main__":
+    unittest.main()
