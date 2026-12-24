@@ -1,0 +1,9 @@
+[Unit]
+Description=Hermes gateway watch, every five minutes
+
+[Timer]
+# Not Persistent: a check missed while the box was off has nothing to say.
+OnCalendar=*:0/5
+
+[Install]
+WantedBy=timers.target

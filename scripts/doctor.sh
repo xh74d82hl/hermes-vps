@@ -15,6 +15,11 @@ ok()   { printf '  OK    %s\n' "$*"; }
 warn() { printf '  WARN  %s\n' "$*"; }
 bad()  { printf '  FAIL  %s\n' "$*"; FAIL=$((FAIL+1)); }
 head_() { printf '\n%s\n' "$*"; }
+job() { # name of a timer and its service, installer
+  systemctl is-enabled "$1.timer" >/dev/null 2>&1 \
+    && ok "$1.timer enabled" || warn "$1.timer not enabled (run scripts/$2)"
+  systemctl is-failed --quiet "$1.service" 2>/dev/null && bad "last $1 run failed"
+}
 
 as_agent() { sudo -iu "$AGENT_USER" env HOME="$AGENT_HOME" XDG_RUNTIME_DIR="/run/user/$AGENT_UID" PATH="$AGENT_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" bash -lc "$*"; }
 
@@ -109,6 +114,7 @@ else
   bad "hermes-gateway not active"
 fi
 as_agent 'hermes config check 2>&1 | grep -E "Config version" ' | sed 's/^/  /'
+job hermes-gateway-watch install-ops.sh
 
 head_ "Secrets permissions"
 mapfile -d '' -t BANK_FILES < <(find "$AGENT_HOME/.hermes/enablebanking" -type f -print0 2>/dev/null)

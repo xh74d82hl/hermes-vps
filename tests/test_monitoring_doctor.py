@@ -41,7 +41,8 @@ class DoctorTest(unittest.TestCase):
         self.started = int(time.time()) - 3600
         systemctl = f"""#!/bin/bash
 case "$*" in
-  *is-failed*) exit 1 ;;
+  *is-failed*) case " ${{FAILED:-}} " in *" ${{@: -1}} "*) exit 0 ;; *) exit 1 ;; esac ;;
+  *is-enabled*) case " ${{DISABLED:-}} " in *" $2 "*) exit 1 ;; *) exit 0 ;; esac ;;
   *fail2ban*is-active*|*is-active*fail2ban*) exit "${{F2B_RC:-0}}" ;;
   *is-active*) echo active ;;
   *fail2ban*) echo "${{F2B_TS-@{self.started}}}" ;;
@@ -225,6 +226,12 @@ esac
     def test_snapshot_age_threshold(self):
         self.assertEqual(self.fails(**snapshot_aged(36)), [])
         self.assertOneFail("latest snapshot 37h old", **snapshot_aged(37))
+
+    def test_gateway_watch(self):
+        self.assertIn("  OK    hermes-gateway-watch.timer enabled", self.doctor())
+        out = self.doctor(DISABLED="hermes-gateway-watch.timer")
+        self.assertIn("  WARN  hermes-gateway-watch.timer not enabled (run scripts/install-ops.sh)", out)
+        self.assertOneFail("last hermes-gateway-watch run failed", FAILED="hermes-gateway-watch.service")
 
     def test_reminder_without_a_job(self):
         self.reminders(("r-1", 60, "pending"), ("r-2", 60, "pending"), jobs=("remind:r-2", "brief"))

@@ -13,8 +13,10 @@ EXPECTED = {
         f"{UNITS}/hermes-backup.service.d/onfailure.conf": 0o644,
     },
     "install-ops": {
-        **{f"{SBIN}/hermes-{n}": 0o700 for n in ("notify", "health-digest", "resource-guard", "restore-drill")},
-        **{f"{UNITS}/hermes-{n}.{k}": 0o644 for n in ("health", "guard", "drill") for k in ("service", "timer")},
+        **{f"{SBIN}/hermes-{n}": 0o700 for n in ("notify", "health-digest", "resource-guard", "restore-drill",
+                                                 "gateway-watch")},
+        **{f"{UNITS}/hermes-{n}.{k}": 0o644 for n in ("health", "guard", "drill", "gateway-watch")
+           for k in ("service", "timer")},
     },
     "install-reminders": {
         "/usr/local/bin/hermes-remind": 0o755,
@@ -141,7 +143,8 @@ class WithoutDestdir(unittest.TestCase):
     def test_installs_the_files_and_enables_the_timers(self):
         timers = {
             "install-alerts": None,
-            "install-ops": "systemctl enable --now hermes-health.timer hermes-guard.timer hermes-drill.timer",
+            "install-ops": "systemctl enable --now hermes-health.timer hermes-guard.timer hermes-drill.timer"
+                           " hermes-gateway-watch.timer",
             "install-reminders": None,
             "install-finance": "systemctl enable --now hermes-bank-sync.timer",
             "install-google": None,

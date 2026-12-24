@@ -1,0 +1,18 @@
+[Unit]
+Description=Hermes gateway watch (running and connected to Telegram)
+OnFailure=hermes-alert@%n.service
+
+[Service]
+Type=oneshot
+# oneshot has no start timeout by default: a hang would never fail, so never alert.
+# Shorter than the timer's period, longer than the retries of hermes-notify.
+TimeoutStartSec=3min
+# Remembers the outage across reboots; root only.
+StateDirectory=hermes-gateway-watch
+StateDirectoryMode=0700
+# 288 runs a day: only warnings are kept, and what the script prints counts as one. Without this
+# systemd and sudo would log every start.
+SyslogLevel=warning
+LogLevelMax=warning
+ExecStart=/usr/local/sbin/hermes-gateway-watch
+Nice=10
