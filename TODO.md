@@ -6,6 +6,15 @@ Canonical open-work list for this repo. `AGENTS.md` is the operating guide.
 
 Updated: 2026-12-24.
 
+## In progress: follow-up (approved 2026-12-24)
+
+- [ ] Remove `finance-ledger serve` and its recipes in `SETUP.md` and the finance skill.
+- [ ] Back up `~/jobs` of the agent user.
+- [ ] Store the patched Google skill here, with an installer.
+- [ ] Test the fallback model provider.
+- [ ] Update Hermes from 0.22.5 to the current stable: backup first, then re-check edited skills,
+      edge-tts, reminders and the briefs.
+
 ## Finance
 
 - [ ] Classify the pending merchants (83 on 2026-12-24, 99 of 378 purchases). Some can be settled
@@ -13,9 +22,6 @@ Updated: 2026-12-24.
       Sumup cannot be resolved by any database).
 - [ ] September 2026 stays "non verificabile": its summary was never saved. Needs the original
       PDF, then `finance-ledger backfill <pdf>`.
-- [ ] `finance-ledger serve` crashes at start. Do not just repair it: it would serve the whole
-      folder, `finance.db` included, to every local user. Serve only the dashboard pages, or drop
-      the command with its recipes in `SETUP.md` and the finance skill.
 - [ ] The Monday job retries the same merchants: `enrich` takes the top 15 by amount and
       nothing marks them asked. Rotate the queue.
 - [ ] Feed/statement matching in the `txn` view is not strictly one to one, and
@@ -28,9 +34,6 @@ Updated: 2026-12-24.
 
 ## Hermes
 
-- [ ] The Google skill on the box is patched (narrower scopes, Tasks and Docs commands) and
-      the patch lives nowhere else. Store it here with an installer.
-- [ ] The fallback model provider answered 401 on 2026-11-15 and was not tested again. If the main
-      one goes down, the agent may have no model.
-- [ ] `~/jobs` of the agent user is not in the backup.
+- [ ] Two things written on the box are only there: the `link-librarian` skill and the finance
+      reference `merchant-classification.md`. Check them for personal data, then import or leave.
 - [ ] `hermes-remind list` hides `unscheduled` rows unless asked for all; `doctor.sh` reports them.
