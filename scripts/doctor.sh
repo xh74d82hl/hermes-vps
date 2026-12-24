@@ -75,14 +75,19 @@ else
     @[0-9]*) F2B_SINCE="$(date -d "$F2B_TS" '+%F %T')" ;;
     *) F2B_SINCE="" ;;
   esac
-  if [ -r "$F2B_LOG" ]; then
-    # The log can be large: grep first, then compare the timestamps (they sort as text).
-    F2B_BAD="$(grep -aF 'Failed to execute ban' "$F2B_LOG" \
-      | LC_ALL=C awk -v since="$F2B_SINCE" '($1 " " $2) >= since { n++ } END { print n+0 }')"
-    [ "$F2B_BAD" -eq 0 ] && ok "no failed bans since fail2ban started" \
-      || bad "$F2B_BAD ban(s) failed since fail2ban started (see $F2B_LOG, fix, restart fail2ban)"
+  # Rotation moves this run's lines away, so read the rotated files too; zcat -f takes plain
+  # and compressed ones. Timestamps sort as text. Prints: failed bans, lines from this run.
+  F2B_COUNT="$(zcat -fq -- "$F2B_LOG"* 2>/dev/null | LC_ALL=C awk -v since="$F2B_SINCE" '
+    /^[0-9]/ && ($1 " " $2) >= since { seen++; if (index($0, "Failed to execute ban")) bad++ }
+    END { print bad+0, seen+0 }'; exit "${PIPESTATUS[0]}")"
+  F2B_READ=$?
+  if [ "${F2B_COUNT% *}" -gt 0 ]; then
+    bad "${F2B_COUNT% *} ban(s) failed since fail2ban started (see $F2B_LOG*, fix, restart fail2ban)"
+  elif [ "$F2B_READ" -ne 0 ] || [ ! -r "$F2B_LOG" ] || [ "${F2B_COUNT#* }" -eq 0 ]; then
+    # Not one line since the start means the log is not where we look: that proves nothing.
+    warn "cannot read this run's log ($F2B_LOG*): fail2ban may be banning nobody"
   else
-    warn "cannot read $F2B_LOG: fail2ban may be banning nobody"
+    ok "no failed bans since fail2ban started"
   fi
 fi
 
