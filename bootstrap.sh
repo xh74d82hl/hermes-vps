@@ -20,7 +20,7 @@ log "Packages"
 apt-get update -y
 apt-get install -y --no-install-recommends \
   ca-certificates curl git tar xz-utils gnupg sudo ufw fail2ban unattended-upgrades \
-  libatomic1 python3-systemd restic sqlite3 jq htop tmux rsync
+  libatomic1 python3-systemd restic sqlite3 jq htop tmux rsync logrotate
 # snapd is useless here and costs RAM; ignore if absent.
 apt-get purge -y snapd 2>/dev/null || true
 if [ "$INSTALL_DOCKER" = yes ]; then apt-get install -y --no-install-recommends docker.io; fi
