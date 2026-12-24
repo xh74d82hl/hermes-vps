@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 import re
 import shutil
 import sqlite3
@@ -73,6 +74,10 @@ class LedgerCase(unittest.TestCase):
     def ok(self, *argv):
         code, out, err = self.cli(*argv)
         self.assertEqual(code, 0, err)
+        if argv != ("remap-savings",):      # a dry run touches nothing, not even old pairs
+            with contextlib.closing(sqlite3.connect(self.db)) as conn:
+                conn.row_factory = sqlite3.Row
+                self.assertTrue(self.ledger.matches_current(conn), f"{argv[0]} left old pairs behind")
         return out
 
     # -- arranging a database
@@ -188,7 +193,7 @@ class SchemaTest(LedgerCase):
         rows = self.dump("fact_stmt", "fact_feed", "merchant", "product_cover")
         self.ok("check")
         stored = self.sql("SELECT sql FROM sqlite_master WHERE name='txn'")[0][0]
-        self.assertIn("covered_until", stored)
+        self.assertIn("feed_match", stored)
         self.assertEqual(self.dump("fact_stmt", "fact_feed", "merchant", "product_cover"), rows)
         # and only once
         version = self.sql("PRAGMA schema_version")
@@ -399,6 +404,154 @@ class ReconcileTest(HealthyMonth):
                          {"conto": 245.0, "deposito": 520.0})
 
 
+class MatchTest(LedgerCase):
+    """Which bank rows are copies of a statement row: one to one, and decided in one place."""
+
+    def setUp(self):
+        super().setUp()
+        self.new_db()
+        self.statement("2030-01-01", "2030-01-31", {"conto": (100, 0, 0, 100)})
+
+    def put(self, stmt="", feed="", product="conto", amount=-3.0):
+        """Rows as "name:day name:day", all with the same amount."""
+        for add, rows in ((self.stmt_row, stmt), (self.feed_row, feed)):
+            for name, day in (r.split(":") for r in rows.split()):
+                add(name, product, f"2030-01-{int(day):02d}", amount)
+
+    def shown(self):
+        """The bank rows that count as movements of their own."""
+        return [r["id"].split(":")[0] for r in json.loads(self.ok(
+            "query", "SELECT id FROM txn WHERE statement_id='bank' ORDER BY id"))]
+
+    def test_one_statement_row_hides_one_bank_row(self):
+        # both are two days away from it: a real purchase used to vanish
+        self.put(stmt="s:12", feed="a:10 b:14")
+        self.assertEqual(len(self.shown()), 1)
+
+    def test_a_copy_does_not_stay_because_of_its_neighbours(self):
+        self.put(stmt="s:8 t:12", feed="a:10 b:12")
+        self.assertEqual(self.shown(), [])
+
+    def test_the_nearest_dates_win(self):
+        self.put(stmt="s:10 t:14", feed="a:10 b:12 c:14")
+        self.assertEqual(self.shown(), ["b"])
+
+    def test_the_same_name_decides_between_equal_dates(self):
+        self.stmt_row("s", "conto", "2030-01-10", -3.0, "Caffe Prova")
+        self.feed_row("a", "conto", "2030-01-10", -3.0, "Libri Prova")
+        self.feed_row("b", "conto", "2030-01-10", -3.0, "Caffe Prova")
+        self.assertEqual(self.shown(), ["a"])
+
+    def test_other_products_amounts_and_dates_are_not_copies(self):
+        self.put(stmt="s:10")
+        self.put(feed="far:13 near:12")
+        self.put(feed="pocket:10", product="pocket")
+        self.put(feed="cent:10", amount=-3.01)
+        self.put(feed="refund:10", amount=3.0)
+        self.assertEqual(self.shown(), ["cent", "far", "pocket", "refund"])
+
+    def test_the_same_id_comes_first(self):
+        # "x" is on both sides, and "a" is nearer to it
+        self.put(stmt="x:10", feed="a:10 x:12")
+        self.assertEqual(self.shown(), ["a"])
+
+    def test_after_the_close_only_the_same_id_is_a_copy(self):
+        self.put(stmt="s:31 x:30", amount=-3.0)
+        self.feed_row("x", "conto", "2030-02-04", -3.0)
+        self.feed_row("new", "conto", "2030-02-01", -3.0)
+        self.assertEqual(self.shown(), ["new"])
+
+    def test_a_row_marked_duplicate_takes_only_the_row_it_names(self):
+        for note, left in (("duplicato di s:conto", ["b"]), (None, []), ("duplicato di altro:conto", [])):
+            with self.subTest(note):
+                self.sql("DELETE FROM fact_feed")
+                self.sql("DELETE FROM fact_stmt")
+                self.put(stmt="s:10", feed="b:10")
+                self.feed_row("a", "conto", "2030-01-10", -3.0, bucket="duplicate", note=note)
+                self.assertEqual(self.shown(), left)
+
+    def test_a_statement_row_marked_duplicate_hides_nothing(self):
+        self.stmt_row("s", "conto", "2030-01-10", -3.0, bucket="duplicate")
+        self.put(feed="a:10")
+        self.assertEqual(self.shown(), ["a"])
+
+    def test_pairs_are_the_most_and_then_the_nearest(self):
+        def best(stmt, feed):
+            """Every one-to-one choice, tried one by one."""
+            if not stmt:
+                return 0, 0
+            found = [best(stmt[1:], feed)]
+            for i, day in enumerate(feed):
+                if abs(day - stmt[0]) <= 2:
+                    n, near = best(stmt[1:], feed[:i] + feed[i + 1:])
+                    found.append((n + 1, near - abs(day - stmt[0])))
+            return max(found)
+
+        rng = random.Random(20301)
+        for _ in range(300):
+            stmt, feed = (sorted(rng.randrange(9) for _ in range(rng.randrange(5))) for _ in "sf")
+            rows = [[{"id": f"{side}{i}", "day": day, "merchant_key": rng.choice("xy")}
+                     for i, day in enumerate(days)] for side, days in (("s", stmt), ("f", feed))]
+            day = {r["id"]: r["day"] for side in rows for r in side}
+            pairs = self.ledger.pair_up(*rows)
+            with self.subTest(stmt=stmt, feed=feed):
+                self.assertEqual(len(set(pairs.values())), len(pairs))
+                apart = [abs(day[f] - day[s]) for f, s in pairs.items()]
+                self.assertLessEqual(max(apart, default=0), 2)
+                self.assertEqual((len(pairs), -sum(apart)), best(stmt, feed))
+
+    def test_reconcile_lists_what_has_no_copy_and_guesses_nothing(self):
+        self.put(stmt="s:10", feed="a:10 b:10")
+        evidence, = json.loads(self.ok("reconcile"))
+        self.assertEqual([r["id"] for r in evidence["unmatched"]], ["b:conto"])
+        self.assertEqual(evidence["extra_from_bank"], 1)
+        self.assertEqual(evidence["likely_duplicates"], [])
+
+    def test_link_refuses_what_would_lose_a_movement(self):
+        self.put(stmt="s:10 free:20", feed="a:10 b:10")
+        self.stmt_row("dead", "conto", "2030-01-10", -3.0, bucket="duplicate")
+        before = self.dump("fact_feed")
+        for api, statement, why in (("b:conto", "nessuna:conto", "non trovata"), ("b:conto", "dead:conto", "non trovata"),
+                                    ("b:conto", "s:conto", "a:conto"), ("a:conto", "free:conto", "a:conto"),
+                                    ("s:conto", "free:conto", "s:conto")):
+            with self.subTest(api=api, statement=statement):
+                code, _, err = self.cli("reconcile-link", api, statement)
+                self.assertEqual(code, 1)
+                self.assertIn(why, err)
+                self.assertEqual(self.dump("fact_feed"), before)
+        self.ok("reconcile-link", "b:conto", "free:conto")
+        self.assertEqual(self.shown(), [])
+        # that row is taken now, by a decision instead of a date
+        self.put(feed="c:20")
+        self.assertEqual(self.shown(), ["c"])
+        self.assertEqual(self.cli("reconcile-link", "c:conto", "free:conto")[0], 1)
+
+    def test_an_older_database_is_paired_at_the_first_command(self):
+        self.put(stmt="s:12", feed="a:10 b:14")
+        self.sql("DROP TABLE feed_match")
+        self.sql("DROP VIEW txn")
+        self.sql(OLD_VIEW)
+        self.assertEqual(self.shown(), ["b"])
+
+    def test_new_keys_can_change_which_row_is_the_copy(self):
+        self.stmt_row("s", "conto", "2030-01-10", -3.0, "Caffe Prova")
+        self.feed_row("a", "conto", "2030-01-10", -3.0, "Libri Prova")
+        self.feed_row("b", "conto", "2030-01-10", -3.0, "Caffe Prova")
+        self.sql("UPDATE fact_stmt SET merchant_key='libri prova'")
+        self.assertEqual(self.shown(), ["b"])
+        self.ok("rekey")
+        self.assertEqual(self.shown(), ["a"])
+
+    def test_a_change_made_by_hand_is_seen_at_the_next_command(self):
+        self.put(stmt="s:10", feed="a:10")
+        self.assertEqual(self.shown(), [])
+        before = self.db.read_bytes()
+        self.assertEqual(self.shown(), [])
+        self.assertEqual(self.db.read_bytes(), before)  # nothing to update, nothing written
+        self.sql("DELETE FROM fact_stmt")
+        self.assertEqual(self.shown(), ["a"])
+
+
 class Bank:
     """Stands in for the bank's API: balances and pages of transactions, per account."""
 
@@ -458,6 +611,13 @@ class BankSyncTest(BankCase):
         self.assertEqual(self.sql("SELECT id, date, amount, note FROM fact_feed"),
                          [("m1:conto", "2030-03-18", -9.5, None)])
         self.assertEqual(self.sql("SELECT balance, balance_source FROM account"), [(100.0, "api")])
+
+    def test_a_copy_of_a_statement_row_is_not_a_second_movement(self):
+        self.statement("2030-03-01", "2030-03-18", {"conto": (100, 9.5, 0, 90.5)})
+        self.stmt_row("s", "conto", "2030-03-17", -9.5)
+        self.bank.pages["u-conto"] = [[movement(ref, -9.5, booking_date="2030-03-18") for ref in ("m1", "m2")]]
+        self.ok("bank-sync")
+        self.assertEqual(self.sql("SELECT id FROM txn ORDER BY id"), [("m2:conto",), ("s:conto",)])
 
     def test_a_failed_balance_keeps_the_old_one_and_still_saves_the_rows(self):
         self.ok("bank-sync")
@@ -877,6 +1037,19 @@ class IngestTest(PdfCase):
         self.assertIn("pocket: manca dal riepilogo", result["problems"][0])
         self.assertIn("2030-01-08", result["problems"][0])
         self.assertIn("estratto: NON quadra", self.ok("check"))
+
+
+class IngestAfterTheBankTest(PdfCase):
+    def test_the_archive_is_checked_against_the_new_pairs(self):
+        # the bank was there first: its rows become copies in the same run that stores the statement
+        self.new_db()
+        self.feed_row("f1", "conto", "2030-01-12", -50.0, "Emporio Prova")
+        self.feed_row("f2", "conto", "2030-01-21", -30.0, "Calzature Prova")
+        self.account("CACC", 270.0)
+        result = self.ingest_text(STATEMENT.format(
+            summary="Pocket personali e di gruppo  0,00 €  0,00 €  45,00 €  45,00 €"))
+        self.assertTrue(result["archive"]["ok"], result["archive"])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM txn WHERE statement_id='bank'"), [(0,)])
 
 
 class RekeyTest(LedgerCase):

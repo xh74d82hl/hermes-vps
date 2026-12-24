@@ -78,17 +78,23 @@ Per riconciliare le due fonti:
 finance-ledger reconcile
 ```
 
-Restituisce, per ogni estratto: le righe arrivate solo dalla banca, le coppie che sembrano lo
-stesso movimento (stesso prodotto, importo, data ±2 giorni) e il saldo che risulterebbe dalla
-catena. Il lavoro dell'agente è **giudicare le coppie**:
+Le copie sono già abbinate e fuori dai totali: una riga della banca per una dell'estratto,
+stesso id oppure stesso prodotto, stesso importo e data entro 2 giorni. Due acquisti uguali
+restano due. Per ogni estratto `reconcile` restituisce in `unmatched` le righe che ha solo la
+banca, e il saldo che risulterebbe dalla catena. **Non c'è nulla da abbinare a mano**, e
+`likely_duplicates` è sempre vuoto.
+
+Righe in `unmatched` (movimenti interni, cose nuove) sono normali solo se `finance-ledger check`
+non segnala una differenza: se la segnala, riportala con la cifra. Solo quando la differenza è
+proprio l'importo di una di quelle righe, e l'utente conferma che è lo stesso movimento di una
+riga dell'estratto con un'altra data:
 
 ```bash
-finance-ledger reconcile-link "<id api>" "<id estratto>"   # è lo stesso movimento
+finance-ledger reconcile-link "<id banca>" "<id estratto>"
 ```
 
-Quello che resta non accoppiato (movimenti interni, cose nuove) è normale solo se
-`finance-ledger check` non segnala una differenza: se la segnala, riportala con la cifra. Non
-marcare come duplicato ciò che non lo è: la riga sparisce dai totali.
+La riga della banca sparisce dai totali. Se il comando rifiuta perché la riga dell'estratto è già
+abbinata a un'altra, sono due movimenti diversi: non insistere.
 
 **Due controlli, due risposte diverse.** Non sono la stessa cosa e vanno detti separatamente:
 
