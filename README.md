@@ -92,11 +92,13 @@ scripts/install-voice.sh  ffmpeg + edge-tts inside the gateway's Python
 scripts/setup-backup.sh   nightly restic backup to S3/B2 + systemd timer
 scripts/install-alerts.sh Telegram alerts when a unit fails (dedicated bot)
 scripts/install-reminders.sh  reminders that fire without the model + Calendar/Tasks mirror
+scripts/install-google.sh     our copy of the Google skill: narrower scopes + Google Tasks
 scripts/install-finance.sh    statement PDFs -> reconciled ledger + dashboard (Telegram upload)
 scripts/install-ops.sh        weekly health digest, daily resource guard, quarterly restore drill
 scripts/doctor.sh         read-only health check of the whole box
 scripts/verify-deploy.sh  installed files against this repo, exit 1 on drift
-skills/                   the skills the installers copy: finance, intake, reminders, voice-brief
+skills/                   the skills the installers copy: finance, intake, reminders, voice-brief,
+                          google-workspace
 systemd/                  services + timers: backup, bank sync, guard, health, drill; alert template
 examples/                 config snippets, venv wrapper, morning-brief prompt
 tests/                    unit tests for the scripts (no root, no server)

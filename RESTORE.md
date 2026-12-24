@@ -157,6 +157,7 @@ sudo bash install-alerts.sh
 sudo nano /etc/hermes-alert.env             # ALERT_BOT_TOKEN, ALERT_CHAT_ID
 sudo bash install-ops.sh
 sudo bash install-reminders.sh              # also hermes-python and the voice brief
+sudo bash install-google.sh                 # our copy of the Google skill
 sudo apt-get install -y poppler-utils       # pdftotext, for the statements
 sudo bash install-finance.sh
 sudo bash install-voice.sh                  # ffmpeg + edge-tts

@@ -54,7 +54,7 @@ Never write into the clone by hand: a dirty clone stops the next pull.
 | `~/.hermes/.env` | API keys: Telegram, Groq, Tavily… |
 | `~/.hermes/auth.json` | provider credentials from `hermes auth`, incl. opencode-go (`0600`) |
 | `~/.hermes/google_token.json` | Google OAuth (not env) |
-| `~/.hermes/skills/productivity/{finance,intake,reminders,voice-brief}` | local skills |
+| `~/.hermes/skills/productivity/{finance,intake,reminders,voice-brief,google-workspace}` | local skills |
 | `~/.hermes/scripts/` | `finance-ledger.py`, `hermes-remind.py`, `brief-*.sh` |
 | `~/.hermes/finance/finance.db` | the ledger (0600) |
 | `~/.hermes/finance/preferences.md` | the user's rules for money, read by the skill |
