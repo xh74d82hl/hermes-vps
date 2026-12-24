@@ -24,6 +24,8 @@ Gmail (read-only), Calendar, Tasks, Docs, Drive, and Sheets — through Hermes-m
 **When `references/personal.md` exists, read it first.** It holds the owner's own rules, is kept only on
 the box, and wins over the general text of this skill.
 
+Hermes 1.x also offers hosted Google connectors (`manage_connections`). This installation deliberately uses its own OAuth client with narrower scopes: keep using this skill, and connect a hosted one only if the user asks for it.
+
 ## References
 
 - `references/gmail-search-syntax.md` — Gmail search operators (is:unread, from:, newer_than:, etc.)

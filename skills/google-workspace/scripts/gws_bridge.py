@@ -16,6 +16,7 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from _hermes_home import get_hermes_home
+from _secure_storage import write_private_json
 
 
 def get_token_path() -> Path:
@@ -75,9 +76,7 @@ def refresh_token(token_data: dict) -> dict:
         tz=UTC,
     ).isoformat()
 
-    get_token_path().write_text(
-        json.dumps(_normalize_authorized_user_payload(token_data), indent=2), encoding="utf-8"
-    )
+    write_private_json(get_token_path(), _normalize_authorized_user_payload(token_data))
     return token_data
 
 
@@ -110,7 +109,8 @@ def main():
     env = os.environ.copy()
     env["GOOGLE_WORKSPACE_CLI_TOKEN"] = access_token
 
-    result = subprocess.run(["gws"] + sys.argv[1:], env=env, check=False)
+    # Pass-through wrapper: gws keeps the caller's stdin (piped uploads/bodies).
+    result = subprocess.run(["gws"] + sys.argv[1:], stdin=sys.stdin, env=env, check=False)  # health: allow HX006 -- pass-through wrapper; the caller's terminal tool bounds the run
     sys.exit(result.returncode)
 
 
