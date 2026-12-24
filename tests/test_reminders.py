@@ -422,6 +422,18 @@ class New(Sandbox):
         self.assertEqual(len(proc.stderr.splitlines()), 1, proc.stderr)
 
 
+class List(Sandbox):
+    def test_a_reminder_without_an_alarm_is_shown_and_marked(self):
+        at = local(hours=2)
+        self.add("r-aaaa", "chiamare alfa", at, "unscheduled")
+        self.add("r-bbbb", "pagare beta", at)
+        self.add("r-cccc", "vecchio gamma", at, "cancelled")
+        when = f"{at:%Y-%m-%dT%H:%M}"
+        self.assertEqual(self.ok("list").splitlines(), [
+            f"? r-aaaa  {when}  chiamare alfa  [unscheduled, none]  NON SUONA: hermes-remind reconcile",
+            f"· r-bbbb  {when}  pagare beta  [pending, none]"])
+
+
 class Reconcile(Sandbox):
     def test_repairs_unscheduled_rows(self):
         self.flag("FAIL_CREATE")

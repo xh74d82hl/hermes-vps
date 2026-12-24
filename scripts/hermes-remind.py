@@ -564,7 +564,7 @@ def cmd_fire(args) -> None:
 
 def cmd_list(args) -> None:
     conn = db()
-    where = "" if args.all else "WHERE status IN ('pending','fired')"
+    where = "" if args.all else "WHERE status IN ('pending','fired','unscheduled')"
     rows = conn.execute(f"SELECT * FROM reminders {where} ORDER BY at").fetchall()
     if not rows:
         print("nessun promemoria")
@@ -573,7 +573,8 @@ def cmd_list(args) -> None:
         mark = {"pending": "·", "fired": "✓", "done": "✓✓", "missed": "!", "snoozed": "»",
                 "cancelled": "x", "unscheduled": "?"}.get(r["status"], "?")
         at = parse_instant(r["at"]).astimezone().isoformat()[:16]
-        print(f"{mark} {r['id']}  {at}  {r['text'][:60]}  [{r['status']}, {r['mirror']}]")
+        silent = "  NON SUONA: hermes-remind reconcile" if r["status"] == "unscheduled" else ""
+        print(f"{mark} {r['id']}  {at}  {r['text'][:60]}  [{r['status']}, {r['mirror']}]{silent}")
 
 
 def close(conn: sqlite3.Connection, row: dict, status: str) -> None:
