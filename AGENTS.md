@@ -68,7 +68,7 @@ Never write into the clone by hand: a dirty clone stops the next pull.
 
 | When | What |
 |---|---|
-| every 5 minutes | gateway watch: one message when it is stopped or cut off from Telegram for two checks in a row, one when it is back. It restarts nothing |
+| every 5 minutes | gateway watch: one message when it is stopped, frozen or cut off from Telegram for two checks in a row, one when it has been back for two. It restarts nothing |
 | 03:30 daily | restic backup to B2, heartbeat ping |
 | 07:00 daily | morning brief (mail, calendar, up to three actions) |
 | 07:15 daily | the same brief rewritten for voice, sent as a voice note |
@@ -84,13 +84,25 @@ Never write into the clone by hand: a dirty clone stops the next pull.
 - **Every scheduled service has a start timeout**, so a hang becomes a failure and alerts: backup 2 h, backup
   check 1 h, drill 30 min, guard, health and bank sync 10 min, gateway watch 3 min.
 - **The gateway is a user service**, so `OnFailure=` does not cover it: systemd restarts it, and the
-  gateway watch tells when that was not enough. It asks systemd for the unit and reads the Telegram
-  state in `~/.hermes/gateway_state.json`; a file it cannot read is a line in the journal, not an
-  alert. An open outage is one line in `/var/lib/hermes-gateway-watch/outage`. The 08:00 guard still
-  reports a gateway that is not active.
+  gateway watch tells when that was not enough. It asks systemd for the unit and reads
+  `~/.hermes/gateway_state.json`. "Frozen" is a file not stamped for more than ten minutes (the gateway
+  does it every minute); a "connected" written by an earlier process counts as cut off. The 08:00 guard
+  still reports a gateway that is not active.
+- **One outage, one pair of messages**, however unstable the link. The one exception: a gateway already
+  reported as cut off or frozen that then really stops is one more message.
+- **What the gateway watch does not repeat, `doctor.sh` does**: a `WARN`, so in the Sunday digest too,
+  for an outage open for a day or more, and for a `gateway_state.json` unreadable for a day or more,
+  which is only a line in the journal and never an alert. Both are remembered in
+  `/var/lib/hermes-gateway-watch/` (`outage`, `unreadable`).
 - **The gateway watch leaves no trace in the journal when all is well**: `systemctl list-timers
   hermes-gateway-watch.timer` shows that it runs. Its own failures alert at most once every six
-  hours, those of the other units once every five minutes.
+  hours for each fault (its exit status: 1 the agent cannot be asked, 3 state not writable, 4 bad news
+  not delivered, 5 all-clear not delivered), those of the other units once every five minutes.
+- **A lock left in the backup repository by a killed job blocks nothing**: the backup and the monthly
+  check first run `restic unlock`, which removes only dead locks. Never add `--remove-all`. What only
+  reads uses `--no-lock`: safe because nothing here prunes. If something ever does, take it out.
+- **The last good monthly check** is in `/var/lib/hermes-backup-check/last-good`; `doctor.sh` warns when
+  there is none or it is 35 days old.
 - **A pending reboot** (unattended upgrades) shows up as a `WARN` in `doctor.sh`, so in the Sunday
   digest too. It is not a failure: pick a quiet moment and reboot.
 

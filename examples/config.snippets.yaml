@@ -24,6 +24,13 @@ fallback_providers:
 cron:
   wrap_response: false
 
+# ----------------------------------------------------------------------------- approvals
+# manual = you confirm every risky command in chat. The default, smart, lets a model decide.
+# Prefer "once" to "always": always on an inline script allows later ones too.
+# Scheduled jobs are not affected: they follow cron_mode, deny by default.
+approvals:
+  mode: manual
+
 # ----------------------------------------------------------------------------- hosted connectors
 # On by default: the agent then asks an unlinked hosted Google Calendar instead of our skill.
 # Not enough alone, `connections` must go from the toolsets too: SETUP.md section 5, step 8.
