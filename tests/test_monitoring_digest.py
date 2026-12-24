@@ -1,23 +1,20 @@
 """health-digest.sh: a doctor that did not run is a failure, not good news."""
 
-import datetime
-import json
-import os
 import unittest
 
-from monitoring.sandbox import Sandbox
+from monitoring.sandbox import Sandbox, snapshot_aged
+
+PID = 4242
 
 
 class DigestTest(unittest.TestCase):
     def setUp(self):
         self.box = Sandbox()
         self.addCleanup(self.box.close)
-        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        self.box.stub("restic", f"#!/bin/bash\necho '{json.dumps([{'time': now}])}'\n")
-        self.box.stub("df", "#!/bin/bash\nprintf 'h\\n/dev/x 1 1 9G 10%% /\\n'\n")
-        self.box.stub("free", "#!/bin/bash\necho 'Mem: 1 1 1 1 1 4000'\n")
+        self.box.host()
         self.box.stub("hermes", "#!/bin/bash\n")
-        self.gateway(os.getpid())
+        self.gateway(PID)
+        self.box.process(PID, 590)
         self.box.write("etc/hermes-backup.env", "X=1\n")
         self.doctor("echo 'All clear (0 failures).'")
         self.script = self.box.script("health-digest.sh")
@@ -26,11 +23,14 @@ class DigestTest(unittest.TestCase):
         self.box.stub("doctor.sh", f"#!/bin/bash\n{body}\n", "opt/hermes-vps/scripts")
 
     def gateway(self, pid: int) -> None:
+        # MemoryCurrent counts file cache as well: 5 GB here, so using it would raise an alarm.
         self.box.stub("systemctl", f'#!/bin/bash\ncase "$*" in *MainPID*) echo {pid} ;; '
+                                   "*MemoryCurrent*) echo 5368709120 ;; "
                                    "*ActiveState*) echo active ;; esac\n")
 
-    def digest(self) -> list[str]:
-        self.box.run(self.script)
+    def digest(self, **env) -> list[str]:
+        (self.box.root / "log/notify").unlink(missing_ok=True)
+        self.box.run(self.script, **env)
         return self.box.log("notify").splitlines()
 
     def test_all_good(self):
@@ -48,7 +48,6 @@ class DigestTest(unittest.TestCase):
     def test_doctor_stops_before_the_verdict(self):
         for rc in (0, 1, 2):
             with self.subTest(rc=rc):
-                (self.box.root / "log/notify").unlink(missing_ok=True)
                 self.doctor(f"echo '  OK    swap active'\nexit {rc}")
                 lines = self.digest()
                 self.assertEqual(lines[0], "Salute Hermes: 1 problemi")
@@ -66,6 +65,36 @@ class DigestTest(unittest.TestCase):
         lines = self.digest()
         self.assertEqual(lines[0], "Salute Hermes: 1 problemi, 1 avvisi")
         self.assertFalse([line for line in lines if "non eseguito" in line])
+
+    # The last quiet value and the first alarming one: these limits are deliberate (AGENTS.md).
+
+    def assertThreshold(self, quiet: dict, alarm: dict, line: str, head: str) -> None:
+        self.assertEqual(self.digest(**quiet)[0], "Salute Hermes: ok")
+        lines = self.digest(**alarm)
+        self.assertEqual(lines[0], f"Salute Hermes: {head}")
+        self.assertIn(line, lines)
+
+    def test_disk_threshold(self):
+        self.assertThreshold({"T_DISK": "84"}, {"T_DISK": "85"},
+                             "disco: 85% usato, 9G liberi", "1 problemi")
+
+    def test_available_memory_threshold(self):
+        self.assertThreshold({"T_MEM": "251"}, {"T_MEM": "250"},
+                             "memoria: 250 MB disponibili", "ok, 1 avvisi")
+
+    def test_backup_age_threshold(self):
+        self.assertThreshold(snapshot_aged(36), snapshot_aged(37),
+                             "backup: ultimo snapshot 37h fa, troppo vecchio", "1 problemi")
+
+    def test_gateway_memory_threshold_is_on_rss_anon(self):
+        self.box.process(PID, 699)
+        lines = self.digest()
+        self.assertEqual(lines[0], "Salute Hermes: ok")
+        self.assertIn("gateway: 699 MB", lines)
+        self.box.process(PID, 700)
+        lines = self.digest()
+        self.assertEqual(lines[0], "Salute Hermes: ok, 1 avvisi")
+        self.assertIn("gateway: 700 MB", lines)
 
     def test_unreadable_gateway_memory_is_a_warning(self):
         self.gateway(0)

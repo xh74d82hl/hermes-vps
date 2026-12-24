@@ -154,6 +154,15 @@ exit $rc
                 self.assertEqual(sorted(p.name for p in self.dumps.iterdir()),
                                  ["finance_finance.db.dump", "state.db.dump"])
 
+    def test_leftovers_of_an_interrupted_run(self):
+        self.dumps.mkdir(parents=True)
+        for name in (".new", ".new-wal", "state.db.dump-wal", "state.db.dump-shm"):
+            (self.dumps / name).write_text("half written, " * 100)
+        run = self.box.run(self.generate())
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(sorted(p.name for p in self.dumps.iterdir()),
+                         ["finance_finance.db.dump", "state.db.dump"])
+
     def test_dump_left_readable_by_an_older_version(self):
         script = self.generate()
         self.box.run(script)
