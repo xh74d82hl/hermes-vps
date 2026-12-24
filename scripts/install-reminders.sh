@@ -4,11 +4,13 @@
 #   sudo ./scripts/install-reminders.sh
 #
 # Installs:
+#   /home/<agent>/.local/bin/hermes-python           (finds the venv with the Google libraries)
 #   /usr/local/bin/hermes-remind                     (shell wrapper: runs on the Google venv)
 #   /home/<agent>/.hermes/scripts/hermes-remind.py   (the CLI + the fire path)
-#   /home/<agent>/.hermes/skills/productivity/reminders/SKILL.md
+#   /home/<agent>/.hermes/scripts/brief-*.sh         (the voice brief)
+#   /home/<agent>/.hermes/skills/productivity/{reminders,voice-brief}/SKILL.md
 #
-# Needs: the google-workspace skill already authenticated (scripts/setup-google.sh era),
+# Needs: the google-workspace skill already authenticated (SETUP.md section 5),
 # ffmpeg + edge-tts only if you want --voice.
 set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
@@ -28,7 +30,12 @@ echo "$AGENT_HOME/.hermes/scripts/hermes-remind.py"
 
 log "Wrapper (must run under the interpreter that has the Google libraries)"
 PY="$AGENT_HOME/.local/bin/hermes-python"
-if [ -x "$PY" ]; then
+# Parent too: install -d would leave a missing ~/.local owned by root.
+[ -d "$AGENT_HOME/.local/bin" ] || install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 755 \
+  "$AGENT_HOME/.local" "$AGENT_HOME/.local/bin"
+install -T -o "$AGENT_USER" -g "$AGENT_USER" -m 755 "$HERE/examples/hermes-python" "$PY"
+# Run it, as the agent: being installed does not mean it finds a venv.
+if sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$PY" -c '' 2>/dev/null; then
   cat > /usr/local/bin/hermes-remind <<EOF
 #!/bin/sh
 exec "$PY" "$AGENT_HOME/.hermes/scripts/hermes-remind.py" "\$@"
@@ -37,10 +44,10 @@ EOF
 else
   cat > /usr/local/bin/hermes-remind <<EOF
 #!/bin/sh
-# hermes-python not found: Calendar/Tasks mirrors will fail, Telegram reminders still work
+# no venv with the Google libraries: Calendar/Tasks mirrors will fail, Telegram reminders still work
 exec /usr/bin/env python3 "$AGENT_HOME/.hermes/scripts/hermes-remind.py" "\$@"
 EOF
-  echo "WARN: $PY missing — installed with system python3 (no Google mirror)" >&2
+  echo "WARN: $PY finds no Google venv — installed with system python3 (no Google mirror)" >&2
 fi
 chmod 755 /usr/local/bin/hermes-remind
 
