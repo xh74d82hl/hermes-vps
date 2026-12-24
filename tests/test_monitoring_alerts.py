@@ -1,6 +1,7 @@
 """alert-telegram.sh and notify.sh: a message that was not delivered is not "sent"."""
 
 import subprocess
+import time
 import unittest
 
 from monitoring.sandbox import Sandbox
@@ -32,6 +33,18 @@ class AlertTest(unittest.TestCase):
         self.assertEqual(again.returncode, 0)
         self.assertIn("suppressed", again.stderr)
         self.assertEqual(self.box.log("curl").count("sendMessage"), 1)
+
+    def test_repeat_window(self):
+        # The gateway watch runs every five minutes: with the common window a lasting fault would
+        # send an alert at every run.
+        for unit, quiet in ((UNIT, 300), ("hermes-gateway-watch.service", 6 * 3600)):
+            stamp = self.box.root / "run" / f"hermes-alert.{unit}"
+            for age, sent in ((quiet - 60, 0), (quiet + 1, 1)):
+                with self.subTest(unit=unit, age=age):
+                    (self.box.root / "log/curl").unlink(missing_ok=True)
+                    stamp.write_text(f"{int(time.time()) - age}\n")
+                    self.assertEqual(self.box.run(self.script, unit).returncode, 0)
+                    self.assertEqual(self.box.log("curl").count("sendMessage"), sent)
 
     def test_send_is_retried(self):
         self.box.run(self.script, UNIT)
