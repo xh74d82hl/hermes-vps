@@ -56,6 +56,7 @@ MONTH_DAYS = {1: 31, 2: 29, 3: 31, 4: 30, 5: 31, 6: 30, 7: 31, 8: 31, 9: 30, 10:
 
 DATE_RE = re.compile(
     r"^\s*(\d{1,2})\s+(gen|feb|mar|apr|mag|giu|lug|ago|set|ott|nov|dic)\s+(\d{4})\s+(.*)$")
+UUID_RE = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 AMOUNT_RE = re.compile(r"(\d{1,3}(?:\.\d{3})*,\d{2})\s*€")
 
 # Sections: (label in the PDF, product key, has a Saldo column, is imported)
@@ -71,8 +72,8 @@ SECTIONS = [
 # a public repo: they live in ~/.hermes/finance/internal.json, which is never committed.
 INTERNAL_BASE = (
     r"conto potenziato|conto deposito|pocket|^deposito$|accredita eur|"
-    r"interessi netti|interessi|top ?up|ricarica|"
-    r"investment portfolio|income sorter|to eur|from eur|to conto|from conto|"
+    r"interessi netti|interessi|\btop ?up\b|ricarica|"
+    r"investment portfolio|income sorter|\b(?:to|from) (?:eur|conto)\b|"
     r"^to |^from "
 )
 
@@ -204,8 +205,7 @@ class Row:
     def uuid(self) -> str:
         for m in self.meta:
             if m.startswith("ID transazione:"):
-                found = re.search(
-                    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", m)
+                found = UUID_RE.search(m)
                 return found.group(0) if found else ""
         return ""
 
@@ -343,19 +343,28 @@ def bucket_for(amount: float, merchant: str) -> str:
 # --------------------------------------------------------------------------- db
 
 
-V2_VIEW = """
+# A purchase shows what its merchant says, 'Da classificare' included. The other rows have a
+# category by nature: the merchant's default must not hide it, only a choice replaces it.
+CATEGORY_SQL = """COALESCE(
+           (SELECT category FROM merchant m WHERE m.key = f.merchant_key
+              AND (f.bucket = 'purchase' OR m.category <> 'Da classificare')),
+           NULLIF(f.category, 'Da classificare'),
+           CASE f.bucket WHEN 'income' THEN 'Entrate' WHEN 'refund' THEN 'Rimborsi'
+             WHEN 'transfer' THEN 'Trasferimenti' WHEN 'internal' THEN 'Trasferimenti'
+             ELSE f.category END)"""
+
+V2_VIEW = f"""
 CREATE VIEW IF NOT EXISTS txn AS
   SELECT f.id, f.statement_id, f.product, f.date, f.amount, f.balance_after,
          f.amount_printed, f.check_ok, f.merchant_raw, f.merchant_key,
-         COALESCE((SELECT category FROM merchant m WHERE m.key = f.merchant_key), f.category)
-           AS category,
+         {CATEGORY_SQL} AS category,
          f.bucket, f.note, f.bank_status
   FROM fact_stmt f
   WHERE f.bucket <> 'duplicate'
   UNION ALL
   SELECT f.id, 'bank', f.product, f.date, f.amount, NULL, NULL, 1,
          f.merchant_raw, f.merchant_key,
-         COALESCE((SELECT category FROM merchant m WHERE m.key = f.merchant_key), f.category),
+         {CATEGORY_SQL},
          f.bucket, f.note, f.bank_status
   FROM fact_feed f
   WHERE f.bucket <> 'duplicate'
@@ -421,8 +430,8 @@ def ensure_v2(conn: sqlite3.Connection) -> None:
                              " ON CONFLICT(product) DO UPDATE SET covered_until="
                              " MAX(covered_until, excluded.covered_until)", (row["product"], end))
         conn.execute("ALTER TABLE txn RENAME TO txn_v1")
-    conn.execute("DROP VIEW IF EXISTS txn")
-    conn.executescript(V2_VIEW)
+    # one transaction: a reader never finds the view missing
+    conn.executescript("BEGIN IMMEDIATE; DROP VIEW IF EXISTS txn;" + V2_VIEW + "COMMIT;")
     conn.executescript("""
         CREATE INDEX IF NOT EXISTS fact_stmt_date ON fact_stmt(date);
         CREATE INDEX IF NOT EXISTS fact_feed_date ON fact_feed(date);
@@ -431,16 +440,59 @@ def ensure_v2(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+# what the commands rely on: anything missing means a new or an older database
+NEEDED_COLUMNS = {
+    "statement": {"seen", "summary"}, "merchant": {"asked_at", "ateco", "source"},
+    "account": {"balance_source", "label"}, "fact_stmt": {"bank_status"},
+    "fact_feed": {"bank_status"}, "product_cover": {"covered_until"}, "period": {"note"},
+}
+NEEDED_INDEXES = {"fact_stmt_date", "fact_feed_date", "fact_feed_merchant"}
+
+
+def schema_current(conn: sqlite3.Connection) -> bool:
+    for table, needed in NEEDED_COLUMNS.items():
+        if needed - {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            return False
+    stored = {r["name"]: r["sql"] for r in conn.execute("SELECT name, sql FROM sqlite_master")}
+    # sqlite stores the statement without IF NOT EXISTS and without the final semicolon
+    flat = lambda sql: " ".join(sql.replace("IF NOT EXISTS ", "").split()).rstrip("; ")
+    return NEEDED_INDEXES <= set(stored) and flat(stored.get("txn") or "") == flat(V2_VIEW)
+
+
+def connect_ro(path: Path) -> sqlite3.Connection:
+    """For the commands that only read: the file cannot change under them.
+
+    A missing or older schema is migrated once, through connect(), before reopening.
+    """
+    def open_ro() -> sqlite3.Connection:
+        conn = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        return conn
+
+    try:
+        conn = open_ro()
+        if schema_current(conn):
+            return conn
+        conn.close()
+    except sqlite3.OperationalError:
+        pass      # no file yet, or an interrupted write left a journal only a writer can replay
+    connect(path).close()
+    return open_ro()
+
+
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     try:
-        path.chmod(0o600)      # transactions are personal data
+        if path.stat().st_mode & 0o077:
+            path.chmod(0o600)      # transactions are personal data
     except OSError:
         pass
     conn.row_factory = sqlite3.Row
+    if schema_current(conn):
+        return conn
     conn.executescript(SCHEMA)
-    ensure_v2(conn)
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(merchant)")}
     stmt_cols = {r["name"] for r in conn.execute("PRAGMA table_info(statement)")}
     for column, decl in (("seen", "INTEGER NOT NULL DEFAULT 0"), ("summary", "TEXT")):
@@ -457,6 +509,7 @@ def connect(path: Path) -> sqlite3.Connection:
         if column not in cols:
             conn.execute(f"ALTER TABLE merchant ADD COLUMN {column} TEXT")
     conn.commit()
+    ensure_v2(conn)      # last: it copies whole rows, so the old table needs every column
     return conn
 
 
@@ -487,8 +540,11 @@ def ingest(conn: sqlite3.Connection, pdf: Path) -> dict:
             printed = row.amounts[0]
             previous = state.get(row.product)
             if previous is None:
+                # no opening balance: the sign of this row is unknown, so it is not stored
+                problems.append(f"{row.product}: manca dal riepilogo, persa la prima riga "
+                                f"({row.date}, {printed:.2f})")
                 state[row.product] = balance_after
-                continue  # first row of a product: no prior balance to diff
+                continue
             amount = round(balance_after - previous, 2)
             ok = abs(abs(amount) - printed) <= 0.01
             state[row.product] = balance_after
@@ -505,6 +561,10 @@ def ingest(conn: sqlite3.Connection, pdf: Path) -> dict:
         # both legs of an internal transfer carry the same UUID, so the product is part of the key
         txid = (f"{row.uuid}:{row.product}" if row.uuid else hashlib.sha1(
             f"{row.product}|{row.date}|{amount}|{key}|{balance_after}".encode()).hexdigest())
+        # an older parser glued page text to some ids: that row is this same movement
+        stored = conn.execute("SELECT id FROM fact_stmt WHERE product=? AND substr(id,1,36)=?",
+                              (row.product, row.uuid)).fetchone()
+        txid = stored["id"] if stored else txid
         known = conn.execute("SELECT category FROM merchant WHERE key=?", (key,)).fetchone()
         category = known["category"] if known else contract_category(bucket)
         cur = conn.execute(
@@ -662,33 +722,39 @@ def unclassify(conn: sqlite3.Connection, by: str = "", key: str = "") -> int:
     return cur.rowcount
 
 
+def _word(names: str) -> str:
+    """Short names only count as whole words: "esso" is also inside "espresso"."""
+    return rf"\b(?:{names})(?![a-zà-ù])"      # a store number may follow without a space
+
+
 # Words that name the trade itself. "Ferramenta X" is a hardware store; asking the web
 # is theatre. Ordered: the first match wins, so put the specific ones first.
 # Chains whose name alone settles the category: no search, no ATECO, same answer
 # every month. Checked before the generic trade words below.
 CHAIN_RULES = [
-    (r"conad|lidl|esselunga|carrefour|coop\b|eurospin|penny|pam\b|bennet|iper|"
-     r"in'?s|sigma|todis|aldi|famila|unisuper|sisa|cecchi|gabrielli|pim\b", "Spesa"),
-    (r"eni\b|eni\s?\d|q8|esso|tamoil|\bip\b|repsol|api\b|totalerg|tigros|"
-     r"distributore", "Trasporti"),
-    (r"trenitalia|italo|atac|flixbus|itabus|busitalia|uber|free now|taxi", "Trasporti"),
+    (r"conad|lidl|esselunga|carrefour|(?<!s)coop\b|eurospin|famila|unisuper|gabrielli|"
+     + _word("penny|pam|bennet|iper|ipermercat[oi]|in'?s|sigma|todis|aldi|sisa|cecchi|pim"),
+     "Spesa"),
+    (r"\bq8|tamoil|repsol|totalerg|tigros|distributore|" + _word("eni|esso|ip|api"), "Trasporti"),
+    (r"trenitalia|flixbus|itabus|busitalia|free now|taxi|"
+     + _word("italo|italotreno|atac|uber|ubereats"), "Trasporti"),
     (r"mcdonald|burger king|kfc|pizza hut|roadhouse|old wild west|wagamama", "Bar e ristoranti"),
     (r"netflix|spotify|disney|prime video|amazon prime|dazn|now tv|youtube premium|"
      r"apple\.com/bill|google one|opencode|openai|anthropic", "Abbonamenti"),
     (r"amazon", "Shopping"),
-    (r"zara|h&m|\bhm\b|mango|decathlon|zalando|shein|temu|aliexpress", "Abbigliamento"),
-    (r"ikea|leroy merlin|brico|obi\b|kasanova|jysk|maisons du monde|mondo convenienza",
-     "Casa e arredamento"),
-    (r"unieuro|mediaworld|euronics|apple store|samsung|comet\b", "Elettronica"),
+    (r"h&m|decathlon|zalando|aliexpress|" + _word("zara|hm|mango|shein|temu"), "Abbigliamento"),
+    (r"leroy merlin|\bbrico|kasanova|jysk|maisons du monde|mondo convenienza|"
+     + _word("ikea|obi"), "Casa e arredamento"),
+    (r"unieuro|mediaworld|euronics|apple store|samsung|" + _word("comet"), "Elettronica"),
     (r"prelievo|prelevamento|cash withdrawal|sportello automatico", "Contanti"),
 ]
 
 LITERAL_RULES = [
     (r"paga in \d+ rate|pagamento rateale|klarna|scalapay|soisy|affirm", "Pagamenti a rate"),
-    (r"ferramenta|brico|fai da te", "Shopping"),
+    (r"ferramenta|\bbrico|fai da te", "Shopping"),
     (r"tabaccheria|tabacchi|tobacco|smoking|sigarette", "Smoking"),
     (r"farmacia|parafarmacia", "Salute"),
-    (r"panificio|forno|pasticceria|gelateria|gelato", "Bar e ristoranti"),
+    (r"panificio|forno|pasticceria|gelateria|\bgelato", "Bar e ristoranti"),
     (r"macelleria|pescheria|enoteca|alimentari|gastronomia|salumeria", "Spesa"),
     (r"\bminimarket\b|\bsupermercato|\bsupermercati\b|\bdiscount\b|\bipermercato\b|"
      r"\bmarket\b", "Spesa"),
@@ -1018,6 +1084,47 @@ def detect(path: Path) -> dict:
     return {"type": "document", "chars": len(text), "preview": preview}
 
 
+def chain_check(conn: sqlite3.Connection, expected: dict, end: str) -> dict:
+    """Statement closing + later movements, against the balance the bank itself reports.
+
+    A balance that was derived from this same chain, never arrived, or is older than the
+    movements confirms nothing: that product is "non verificabile", not a pass.
+    """
+    accounts = {EB_PRODUCT.get(r["kind"]): r for r in conn.execute(
+        "SELECT kind, balance, balance_source, updated_at FROM account ORDER BY updated_at")}
+    out = {"chains": {}, "compared": 0, "problems": [], "notes": []}
+    for product, exp in expected.items():
+        if product == "totale" or exp.get("closing") is None:
+            continue
+        # a feed row dated on the last day with no statement twin came after the close
+        moved = conn.execute(
+            "SELECT COALESCE(SUM(amount),0) FROM txn WHERE product=? AND bucket<>'duplicate'"
+            " AND (date > ? OR (date = ? AND statement_id='bank'))",
+            (product, end, end)).fetchone()[0]
+        chain = out["chains"][product] = round(float(exp["closing"]) + moved, 2)
+        newest = conn.execute("SELECT MAX(date) FROM txn WHERE product=?",
+                              (product,)).fetchone()[0] or ""
+        account = accounts.get(product)
+        if product not in EB_PRODUCT.values():
+            why = "la banca non espone questo conto"
+        elif account is None or account["balance"] is None:
+            why = "saldo non disponibile"
+        elif (account["balance_source"] or "").startswith("derivato"):
+            why = "saldo derivato da questa stessa catena"
+        elif account["updated_at"] and account["updated_at"][:10] < newest:
+            why = f"saldo del {account['updated_at'][:10]}, movimenti fino al {newest}"
+        else:
+            out["compared"] += 1
+            if abs(chain - float(account["balance"])) > 0.02:
+                out["problems"].append(
+                    f"{product}: catena {chain:.2f} contro saldo {float(account['balance']):.2f}")
+            else:
+                out["notes"].append(f"{product}: saldo verificato dalla catena ({chain:.2f})")
+            continue
+        out["notes"].append(f"{product}: non verificabile, {why} (catena {chain:.2f})")
+    return out
+
+
 def archive_check(conn: sqlite3.Connection, stmt: dict) -> dict:
     """Level 2: does the database hold exactly this statement for its own period?
 
@@ -1033,45 +1140,47 @@ def archive_check(conn: sqlite3.Connection, stmt: dict) -> dict:
         return {"known": False, "problems": ["riepilogo illeggibile"]}
 
     actual: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
+    net: dict[str, float] = defaultdict(float)
     for r in conn.execute(
-            "SELECT product, amount FROM txn WHERE date BETWEEN ? AND ? AND bucket<>'duplicate'",
+            "SELECT product, amount, date, statement_id FROM txn"
+            " WHERE date BETWEEN ? AND ? AND bucket<>'duplicate'",
             (stmt["period_start"], stmt["period_end"])):
+        # a feed row dated on the last statement day may have come after the close
+        if r["statement_id"] != "bank" or r["date"] != stmt["period_end"]:
+            net[r["product"]] += r["amount"]
         if r["amount"] < 0:
             actual[r["product"]][0] += -r["amount"]
         else:
             actual[r["product"]][1] += r["amount"]
 
+    absent = [f"{p}: non verificabile, assente dal riepilogo dell'estratto"
+              for p in sorted(set(actual) - set(expected))]
+
     # con il feed bancario attivo i totali per prodotto non sono confrontabili: lo stesso
     # trasferimento interno compare una volta nell'estratto e una nel feed, con date e
-    # nomi diversi. Il giudice diventa la catena dei saldi.
+    # nomi diversi. Il giudice diventa la catena dei saldi: dentro il periodo il netto delle
+    # righe deve fare chiusura - apertura, dopo la chiusura deve portare al saldo del conto.
     bank_rows = conn.execute(
         "SELECT COUNT(*) FROM txn WHERE statement_id='bank' AND bucket<>'duplicate'"
         " AND date BETWEEN ? AND ?", (stmt["period_start"], stmt["period_end"])).fetchone()[0]
     if bank_rows:
-        balances = {r["kind"]: r["balance"] for r in conn.execute(
-            "SELECT kind, balance FROM account")}
-        checks, notes = [], []
+        checks = []
         for product, exp in expected.items():
-            if product == "totale" or exp.get("closing") is None:
+            if product == "totale" or None in (exp.get("opening"), exp.get("closing")):
                 continue
-            moved = conn.execute(
-                "SELECT COALESCE(SUM(amount),0) FROM txn WHERE product=? AND bucket<>'duplicate'"
-                " AND (date > ? OR (date = ? AND statement_id='bank'))",
-                (product, stmt["period_end"], stmt["period_end"])).fetchone()[0]
-            chain = round(float(exp["closing"]) + moved, 2)
-            actual = balances.get("CACC" if product == "conto" else
-                                  "SVGS" if product == "deposito" else "", None)
-            if actual is None:
-                notes.append(f"{product}: catena {chain:.2f}, saldo non disponibile")
-                continue
-            if abs(chain - float(actual)) > 0.02:
-                checks.append(f"{product}: catena {chain:.2f} contro saldo {float(actual):.2f}")
-            else:
-                notes.append(f"{product}: saldo verificato dalla catena ({chain:.2f})")
-        return {"known": True, "ok": not checks, "problems": checks, "notes": notes,
-                "basis": "saldo"}
+            moved, due = net[product], float(exp["closing"]) - float(exp["opening"])
+            if abs(moved - due) > 0.02:
+                checks.append(f"{product}: righe del periodo {moved:+.2f}, l'estratto dice "
+                              f"{due:+.2f}, differenza {moved - due:+.2f}")
+        chain = chain_check(conn, expected, stmt["period_end"])
+        checks += chain["problems"]
+        return {"known": True, "ok": not checks, "problems": checks,
+                "notes": chain["notes"] + absent, "basis": "saldo"}
 
-    problems, notes = [], []
+    # every feed row has its statement twin: the balance still has to follow
+    chain = (chain_check(conn, expected, stmt["period_end"])
+             if conn.execute("SELECT 1 FROM account").fetchone() else {"problems": [], "notes": []})
+    problems, notes = chain["problems"], chain["notes"] + absent
     for product, exp in expected.items():
         if product == "totale":
             continue
@@ -1169,7 +1278,12 @@ def repair(conn: sqlite3.Connection) -> list[str]:
 
 EB_HOME = HERMES_HOME / "enablebanking"
 EB_BASE = "https://api.enablebanking.com"
-EB_PRODUCT = {"CACC": "conto", "SVGS": "deposito"}
+# SVGS is the Pocket: its rows carry the same UUIDs as the statement's pocket rows. The bank
+# exposes no account for the deposit.
+EB_PRODUCT = {"CACC": "conto", "SVGS": "pocket"}
+# Our own line in `account`, only to hold the deposit's label: no balance and no date, and a
+# kind the bank does not use, so nothing can take it for a balance the bank reported.
+DEPOSIT_UID, DEPOSIT_KIND = "deposito", "DEPOSITO"
 
 
 def _eb_token() -> str:
@@ -1270,15 +1384,27 @@ def reconcile(conn: sqlite3.Connection, days: int = 2) -> list[dict]:
     The statement cannot know about rows pulled later, so totals will differ and that is
     not an error. What matters: (a) each API-only row is either new or a duplicate of a
     statement row under a different name/date, and (b) the balance chain still closes.
-    This returns the evidence; the pairing decisions are the agent's job.
+    This returns the evidence; the pairing decisions are the agent's job. It also writes
+    the month flag, both ways: 1 only when every statement of the month holds.
     """
     out = []
-    for st in conn.execute(
-            "SELECT id, period_start, period_end, summary FROM statement"
-            " WHERE summary IS NOT NULL ORDER BY period_end"):
+    verdicts: dict[str, list[str]] = defaultdict(list)    # month -> what is wrong, "" if nothing
+    statements = [dict(r) for r in conn.execute(
+        "SELECT id, period_start, period_end, reconciled, summary FROM statement"
+        " WHERE period_start <> '' ORDER BY period_end")]
+    for st in statements:
+        month = st["period_start"][:7]
+        # a partial statement inside a wider one of the same month: the wider one decides
+        replaced = any(o["summary"] and o["period_start"][:7] == month
+                       and o["period_start"] <= st["period_start"]
+                       and o["period_end"] >= st["period_end"]
+                       and (o["period_start"], o["period_end"])
+                       != (st["period_start"], st["period_end"]) for o in statements)
         try:
             summary = json.loads(st["summary"])
         except (TypeError, ValueError):
+            if not replaced:
+                verdicts[month].append("non verificabile: riepilogo dell'estratto non salvato")
             continue
         extra = [dict(r) for r in conn.execute(
             "SELECT id, product, date, amount, merchant_raw, bank_status FROM txn"
@@ -1306,43 +1432,24 @@ def reconcile(conn: sqlite3.Connection, days: int = 2) -> list[dict]:
         unmatched = [r for r in extra if r["id"] not in paired]
 
         # the balance chain is the real referee: statement closing + later movements
-        balance_ok = {}
-        for product, exp in summary.items():
-            if product == "totale":
-                continue
-            closing = exp.get("closing")
-            if closing is None:
-                continue
-            moved = conn.execute(
-                "SELECT COALESCE(SUM(amount),0) FROM txn WHERE product=? AND date > ? AND bucket<>'duplicate'",
-                (product, st["period_end"])).fetchone()[0]
-            balance_ok[product] = round(float(closing) + moved, 2)
-        chain_ok = True
-        for product in summary:
-            if product == "totale":
-                continue
-            closing = summary[product].get("closing")
-            if closing is None:
-                continue
-            moved = conn.execute(
-                "SELECT COALESCE(SUM(amount),0) FROM txn WHERE product=? AND bucket<>'duplicate'"
-                " AND (date > ? OR (date = ? AND statement_id='bank'))",
-                (product, st["period_end"], st["period_end"])).fetchone()[0]
-            chain = round(float(closing) + moved, 2)
-            actual = conn.execute(
-                "SELECT balance FROM account WHERE kind=?",
-                ("CACC" if product == "conto" else "SVGS" if product == "deposito" else "",)
-            ).fetchone()
-            if actual and abs(chain - float(actual[0])) > 0.02:
-                chain_ok = False
-        if chain_ok:
-            mark_period(conn, st["period_start"][:7], True, "saldo",
-                        f"catena dei saldi verificata al {date.today().isoformat()}")
+        chain = chain_check(conn, summary, st["period_end"])
+        problems = list(dict.fromkeys(archive_check(conn, st)["problems"] + chain["problems"]))
+        if not st["reconciled"]:
+            problems.insert(0, "l'estratto stesso non quadra")
+        if not problems and not chain["compared"]:
+            problems = ["non verificabile: nessun saldo reale della banca da confrontare"]
+        if not replaced:
+            verdicts[month].append("; ".join(problems))
         out.append({"period": f"{st['period_start']}..{st['period_end']}",
                     "extra_from_bank": len(extra),
                     "likely_duplicates": candidates,
                     "unmatched": unmatched,
-                    "balance_if_chain_holds": balance_ok})
+                    "balance_if_chain_holds": chain["chains"],
+                    "problems": problems, "notes": chain["notes"]})
+    for month, found in verdicts.items():
+        wrong = "; ".join(v for v in found if v)
+        mark_period(conn, month, not wrong, "saldo",
+                    wrong or f"catena dei saldi verificata al {date.today().isoformat()}")
     return out
 
 
@@ -1357,31 +1464,133 @@ def mark_period(conn: sqlite3.Connection, month: str, ok: bool, basis: str, note
     conn.commit()
 
 
-def derived_balance(conn: sqlite3.Connection, product: str) -> tuple[float, str] | None:
-    """Balance from the last statement closing plus movements after it.
-
-    Revolut reports 0.00 for the savings account, and the statement is the only place
-    where its real balance appears (the "deposito" product).
-    """
+def last_closing(conn: sqlite3.Connection, product: str) -> tuple[str, float] | None:
+    """(date, closing) from the latest statement that has this product."""
     best = None
     for row in conn.execute("SELECT period_end, summary FROM statement"
                             " WHERE summary IS NOT NULL ORDER BY period_end"):
         try:
-            summary = json.loads(row["summary"])
+            closing = (json.loads(row["summary"]).get(product) or {}).get("closing")
         except (TypeError, ValueError):
             continue
-        closing = (summary.get(product) or {}).get("closing")
-        if closing is None:
-            continue
-        if best is None or row["period_end"] > best[0]:
+        if closing is not None:
             best = (row["period_end"], float(closing))
-    if best is None:
-        return None
-    end, closing = best
-    moved = conn.execute(
-        "SELECT COALESCE(SUM(amount),0) FROM txn WHERE product=? AND date > ?"
-        " AND bucket<>'duplicate'", (product, end)).fetchone()[0]
-    return round(closing + moved, 2), f"derivato: chiusura {end} + movimenti successivi"
+    return best
+
+
+def remap_savings(conn: sqlite3.Connection, apply: bool) -> str:
+    """One-shot repair: the SVGS rows were stored as `deposito`, but they are the Pocket.
+    On the way it cleans the ids and the duplicate marks that hide a real movement.
+
+    Everything happens in one transaction; the dry run does the same work and rolls it back,
+    so its counts are the real ones. A second run finds nothing left to do.
+    """
+    moved, merged, restored, cleaned, labels = [], [], [], 0, 0
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        # first the ids an old parser glued page text to, "<uuid><text>:conto": until they are
+        # clean, a statement row and its bank copy do not recognise each other
+        for row in conn.execute("SELECT id, product, date, amount, bucket FROM fact_stmt"
+                                " ORDER BY date").fetchall():
+            found = UUID_RE.match(row["id"])
+            if not found or row["id"][36:] in ("", f":{row['product']}"):
+                continue
+            clean = f"{found.group()}:{row['product']}"
+            clash = conn.execute("SELECT amount, bucket FROM fact_stmt WHERE id=?",
+                                 (clean,)).fetchone()
+            if clash and abs(clash["amount"] - row["amount"]) > 0.01:
+                raise SystemExit(f"movimento del {row['date']} presente due volte nell'estratto "
+                                 "con importi diversi: da guardare a mano, non ho scritto nulla")
+            if clash:
+                # the same movement twice: one row stays, the live one if there is one
+                live = row["bucket"] != "duplicate" and clash["bucket"] == "duplicate"
+                conn.execute("DELETE FROM fact_stmt WHERE id=?", (clean if live else row["id"],))
+                merged.append(row["date"])
+            conn.execute("UPDATE fact_stmt SET id=? WHERE id=?", (clean, row["id"]))
+            for table in ("fact_stmt", "fact_feed"):
+                conn.execute(f"UPDATE {table} SET note=replace(note, ?, ?) WHERE instr(note, ?)",
+                             (row["id"], clean, row["id"]))
+            cleaned += 1
+
+        for row in conn.execute("SELECT * FROM fact_feed WHERE product='deposito'"
+                                " ORDER BY date").fetchall():
+            new_id = row["id"].removesuffix(":deposito") + ":pocket"
+            clash = conn.execute("SELECT amount FROM fact_feed WHERE id=?", (new_id,)).fetchone()
+            if clash and abs(clash["amount"] - row["amount"]) > 0.01:
+                raise SystemExit(f"movimento del {row['date']} già presente come pocket con un "
+                                 "altro importo: da guardare a mano, non ho scritto nulla")
+            if clash:
+                # two copies of one bank row: one stays, and a duplicate mark survives
+                if row["bucket"] == "duplicate":
+                    conn.execute("UPDATE fact_feed SET bucket='duplicate', note=? WHERE id=?",
+                                 (row["note"], new_id))
+                conn.execute("DELETE FROM fact_feed WHERE id=?", (row["id"],))
+                merged.append(row["date"])
+                continue
+            twin = conn.execute("SELECT bucket FROM fact_stmt WHERE id=? AND bucket<>'duplicate'",
+                                (new_id,)).fetchone()
+            bucket = (row["bucket"] if row["bucket"] == "duplicate" else twin["bucket"] if twin
+                      else bucket_for(row["amount"], row["merchant_raw"]))
+            category = row["category"] if bucket == row["bucket"] else contract_category(bucket)
+            conn.execute("UPDATE fact_feed SET id=?, product='pocket', bucket=?, category=?"
+                         " WHERE id=?", (new_id, bucket, category, row["id"]))
+            moved.append(row["date"])
+
+        # a movement whose statement row and bank row are both marked duplicate is in no total
+        for row in conn.execute("SELECT * FROM fact_stmt WHERE bucket='duplicate'"
+                                " ORDER BY date").fetchall():
+            ref = row["id"].split(":")[0]
+            twins = [t["bucket"] for t in conn.execute(
+                "SELECT bucket FROM fact_feed WHERE product=? AND id IN (?,?)",
+                (row["product"], row["id"], ref))]
+            if twins and set(twins) == {"duplicate"}:
+                # the same id on another own product is the other leg: internal, whatever the name
+                other_leg = conn.execute(
+                    "SELECT 1 FROM (SELECT id, product FROM fact_stmt UNION ALL"
+                    " SELECT id, product FROM fact_feed) WHERE product<>? AND substr(id,1,?)=?",
+                    (row["product"], len(ref) + 1, ref + ":")).fetchone()
+                bucket = ("internal" if other_leg
+                          else bucket_for(row["amount"], row["merchant_raw"]))
+                category = row["category"] if bucket == "purchase" else contract_category(bucket)
+                conn.execute("UPDATE fact_stmt SET bucket=?, category=?, note=NULL WHERE id=?",
+                             (bucket, category, row["id"]))
+                # the bank copy stays a duplicate, but of this row: its note may name another one
+                conn.execute("UPDATE fact_feed SET note=? WHERE product=? AND id IN (?,?)",
+                             (f"duplicato di {row['id']}", row["product"], row["id"], ref))
+                restored.append(row["date"])
+
+        # the owner's name for the deposit sat on the SVGS account. Only the first run moves
+        # it: later a label there is the Pocket's own
+        first_run = bool(moved or merged) or not conn.execute(
+            "SELECT 1 FROM account WHERE uid=?", (DEPOSIT_UID,)).fetchone()
+        conn.execute("INSERT OR IGNORE INTO account (uid, kind) VALUES (?,?)",
+                     (DEPOSIT_UID, DEPOSIT_KIND))
+        old = conn.execute("SELECT uid, label FROM account WHERE kind='SVGS' AND label<>''"
+                           " ORDER BY updated_at DESC").fetchone()
+        if first_run and old:
+            conn.execute("UPDATE account SET label=COALESCE(label, ?) WHERE uid=?",
+                         (old["label"], DEPOSIT_UID))
+            conn.execute("UPDATE account SET label=NULL WHERE uid=?", (old["uid"],))
+            labels = 1
+    except BaseException:
+        conn.rollback()
+        raise
+    if apply:
+        conn.commit()
+    else:
+        conn.rollback()
+    # counts and dates only: this output may end up in a chat or in a log
+    when = lambda days: f" ({', '.join(sorted(set(days)))})" if days else ""
+    return "\n".join([
+        "niente da fare: i dati sono già a posto"
+        if not (moved or merged or restored or cleaned or labels)
+        else "scritto. Ora esegui bank-sync: il saldo del Pocket arriva da lì" if apply
+        else "prova: non ho scritto nulla. Fai una copia del database, poi ripeti con --apply",
+        f"righe della banca passate da deposito a pocket: {len(moved)}{when(moved)}",
+        f"copie doppie unite: {len(merged)}{when(merged)}",
+        f"estratto, righe ripristinate: {len(restored)}{when(restored)}",
+        f"identificativi ripuliti: {cleaned}",
+        f"etichetta spostata sul deposito: {labels}"])
 
 
 def bank_sync(conn: sqlite3.Connection, days_back: int = 30) -> dict:
@@ -1390,42 +1599,54 @@ def bank_sync(conn: sqlite3.Connection, days_back: int = 30) -> dict:
     Rows are keyed by the bank's entry_reference plus the product, which is the same
     UUID the PDF prints: a statement imported later lands on the same rows instead of
     duplicating them.
+
+    What the bank failed to give is listed under "problems": the rows are kept, and the
+    command exits non-zero so the unit raises its alert.
     """
     import datetime
 
+    if conn.execute("SELECT 1 FROM fact_feed WHERE product='deposito'").fetchone():
+        raise SystemExit("bank-sync fermo: i movimenti del Pocket sono ancora salvati come "
+                         "deposito e finirebbero in archivio due volte. Fai una copia del "
+                         "database, poi finance-ledger remap-savings (prova) e "
+                         "finance-ledger remap-savings --apply")
     session = _eb_session()
     since = (date.today() - timedelta(days=days_back)).isoformat()
-    added = updated = 0
+    added = updated = provisional = 0
     accounts = []
+    problems = []
 
     for acct in session.get("accounts", []):
         uid = acct["uid"]
-        product = EB_PRODUCT.get(acct.get("cash_account_type", ""), "conto")
+        kind = acct.get("cash_account_type", "")
+        product = EB_PRODUCT.get(kind, "conto")
         iban = (acct.get("account_id") or {}).get("iban") or ""
 
+        amount, source, failed = None, "api", "nessun saldo nella risposta"
         try:
-            bal = _eb_get(f"/accounts/{uid}/balances").get("balances", [])
-        except Exception:
-            bal = []
-        amount = None
-        for b in bal:
-            if b.get("balance_type") in ("ITAV", "CLAV", "OPAV"):
-                amount = float((b.get("balance_amount") or {}).get("amount") or 0)
-                break
-        source = "api"
-        if not amount and product == "deposito":
-            derived = derived_balance(conn, product)
-            if derived:
-                amount, source = derived
-        conn.execute(
-            "INSERT INTO account (uid, name, kind, iban_last4, balance, balance_source,"
-            " currency, updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET"
-            " balance=excluded.balance, balance_source=excluded.balance_source,"
-            " currency=excluded.currency, updated_at=excluded.updated_at, name=excluded.name",
-            (uid, acct.get("name", ""), acct.get("cash_account_type", ""), iban[-4:],
-             amount, source, acct.get("currency", "EUR"),
-             datetime.datetime.now().astimezone().isoformat(timespec="seconds")))
-        accounts.append({"name": acct.get("name"), "type": acct.get("cash_account_type"),
+            for b in _eb_get(f"/accounts/{uid}/balances").get("balances", []):
+                value = (b.get("balance_amount") or {}).get("amount")
+                if b.get("balance_type") in ("ITAV", "CLAV", "OPAV") and value is not None:
+                    amount, failed = float(value), ""
+                    break
+        except Exception as exc:
+            failed = str(exc)[:80]
+        stored = conn.execute("SELECT balance, balance_source FROM account WHERE uid=?",
+                              (uid,)).fetchone()
+        if failed:
+            problems.append(f"saldo {kind} non aggiornato ({failed})")
+            amount, source = stored or (None, "non disponibile")
+        # a balance we could not refresh stays as it was, with the date it had
+        if not (failed and stored):
+            conn.execute(
+                "INSERT INTO account (uid, name, kind, iban_last4, balance, balance_source,"
+                " currency, updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET"
+                " balance=excluded.balance, balance_source=excluded.balance_source,"
+                " currency=excluded.currency, updated_at=excluded.updated_at, name=excluded.name",
+                (uid, acct.get("name", ""), kind, iban[-4:],
+                 amount, source, acct.get("currency", "EUR"),
+                 datetime.datetime.now().astimezone().isoformat(timespec="seconds")))
+        accounts.append({"name": acct.get("name"), "type": kind,
                           "iban_last4": iban[-4:], "balance": amount,
                           "balance_source": source, "product": product})
 
@@ -1453,27 +1674,38 @@ def bank_sync(conn: sqlite3.Connection, days_back: int = 30) -> dict:
                 bucket = bucket_for(amt, raw)
                 category = known["category"] if known else contract_category(bucket)
                 txid = f"{ref}:{product}"
+                booked = t.get("booking_date")
                 existing = conn.execute("SELECT id FROM fact_feed WHERE id=?", (txid,)).fetchone()
                 if existing:
                     conn.execute("UPDATE fact_feed SET bank_status=? WHERE id=?",
                                  (t.get("status"), txid))
+                    if booked:
+                        conn.execute("UPDATE fact_feed SET date=?, note=NULL WHERE id=?"
+                                     " AND note LIKE 'data provvisoria%'", (booked, txid))
                     updated += 1
                     continue
+                day = (booked or t.get("value_date") or t.get("transaction_date")
+                       or date.today().isoformat())
+                note = None if booked else "data provvisoria: la banca non ha ancora dato la sua"
+                provisional += not booked
                 conn.execute(
                     "INSERT INTO fact_feed (id, statement_id, product, date, amount, merchant_raw,"
-                    " merchant_key, category, bucket, bank_status)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    (txid, "bank", product, t.get("booking_date") or since, amt, raw,
-                     key_name, category, bucket, t.get("status")))
+                    " merchant_key, category, bucket, bank_status, note)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (txid, "bank", product, day, amt, raw,
+                     key_name, category, bucket, t.get("status"), note))
                 conn.execute("INSERT OR IGNORE INTO merchant (key, name) VALUES (?,?)",
                              (key_name, raw))
                 added += 1
             key = data.get("continuation_key")
             if not key:
                 break
+        else:
+            problems.append(f"movimenti {kind} incompleti: restano pagine oltre la decima")
 
     conn.commit()
     return {"accounts": accounts, "added": added, "updated": updated,
+            "provisional_dates": provisional, "problems": problems,
             "since": since, "days_left": session_days_left()}
 
 
@@ -1505,16 +1737,23 @@ def known(conn: sqlite3.Connection, out: Path | None = None) -> list[dict]:
 
 def rekey(conn: sqlite3.Connection) -> int:
     """Recompute merchant keys after a change to the normaliser."""
-    rows = conn.execute("SELECT id, merchant_raw, merchant_key FROM txn").fetchall()
     changed = 0
-    for r in rows:
-        key = merchant_key(r["merchant_raw"])
-        if key != r["merchant_key"]:
-            conn.execute("UPDATE txn SET merchant_key=? WHERE id=?", (key, r["id"]))
-            changed += 1
-        conn.execute("INSERT OR IGNORE INTO merchant (key, name) VALUES (?,?)",
-                     (key, r["merchant_raw"]))
-    conn.execute("DELETE FROM merchant WHERE key NOT IN (SELECT DISTINCT merchant_key FROM txn)")
+    for table in ("fact_stmt", "fact_feed"):      # txn is a view, and it hides the duplicates
+        for r in conn.execute(f"SELECT id, merchant_raw, merchant_key FROM {table}").fetchall():
+            key = merchant_key(r["merchant_raw"])
+            if key != r["merchant_key"]:
+                conn.execute(f"UPDATE {table} SET merchant_key=? WHERE id=?", (key, r["id"]))
+                # the category someone chose follows the merchant to its new key
+                conn.execute(
+                    "INSERT OR IGNORE INTO merchant (key, name, category, confidence, resolved_by,"
+                    " resolved_at, asked_at, ateco, source) SELECT ?, name, category, confidence,"
+                    " resolved_by, resolved_at, asked_at, ateco, source FROM merchant WHERE key=?",
+                    (key, r["merchant_key"]))
+                changed += 1
+            conn.execute("INSERT OR IGNORE INTO merchant (key, name) VALUES (?,?)",
+                         (key, r["merchant_raw"]))
+    conn.execute("DELETE FROM merchant WHERE key NOT IN (SELECT merchant_key FROM fact_stmt"
+                 " UNION SELECT merchant_key FROM fact_feed)")
     conn.commit()
     return changed
 
@@ -1670,12 +1909,19 @@ def report(conn: sqlite3.Connection, out: Path, month: str = "") -> dict:
         " JOIN merchant m ON m.key=t.merchant_key WHERE t.bucket='purchase'"
         + mw.replace("date", "t.date") + " GROUP BY m.key ORDER BY v DESC LIMIT 8", ma).fetchall()
     statements = s["statements"]
+    # the average divides by the days the data covers: every statement, whatever month it
+    # starts in, then the feed from there to its last sync
+    spans = [(r["period_start"], r["period_end"]) for r in conn.execute(
+        "SELECT period_start, period_end FROM statement WHERE period_start<>'' AND period_end<>''")]
+    first, last = conn.execute("SELECT MIN(date), MAX(date) FROM fact_feed").fetchone()
+    synced = conn.execute("SELECT MAX(substr(updated_at,1,10)) FROM account").fetchone()[0]
+    starts = [d for d in (first, max((b for _, b in spans), default=None)) if d]
+    if starts and (last or synced):
+        spans.append((min(starts), max(last or "", synced or "")))
     covered: set[date] = set()
-    for st in statements:
-        if st["period_start"] and st["period_end"]:
-            a = date.fromisoformat(st["period_start"])
-            b = date.fromisoformat(st["period_end"])
-            covered.update(a + timedelta(days=i) for i in range(max((b - a).days + 1, 0)))
+    for start, end in spans:
+        a, b = date.fromisoformat(start), min(date.fromisoformat(end), date.today())
+        covered.update(a + timedelta(days=i) for i in range(max((b - a).days + 1, 0)))
     if month:
         covered = {d for d in covered if d.strftime("%Y-%m") == month}
     days = len(covered)
@@ -1707,7 +1953,7 @@ def report(conn: sqlite3.Connection, out: Path, month: str = "") -> dict:
          f"<div class='hint'>esclusi trasferimenti e movimenti interni</div></div>",
          f"<div class='kpi'><div class='label'>Media al giorno</div>"
          f"<div class='value'>{money(per_day)}</div>"
-         f"<div class='hint'>su {days} giorni di estratto</div></div>",
+         f"<div class='hint'>su {days} giorni coperti dai dati</div></div>",
          f"<div class='kpi'><div class='label'>Entrate</div>"
          f"<div class='value'>{money(s['income'])}</div>"
          f"<div class='hint'>stipendi e accrediti</div></div>",
@@ -1717,17 +1963,29 @@ def report(conn: sqlite3.Connection, out: Path, month: str = "") -> dict:
          "</div>"]
 
     if not month:
-        accounts = conn.execute(
+        accounts = [dict(r) for r in conn.execute(
             "SELECT label, name, kind, balance, balance_source, currency, updated_at"
-            " FROM account ORDER BY kind").fetchall()
+            " FROM account WHERE uid<>? ORDER BY kind", (DEPOSIT_UID,))]
+        for a in accounts:
+            if (a["balance_source"] or "").startswith("derivato"):
+                # left by older versions: it is the deposit's figure, not this account's
+                a.update(balance=None, balance_source="in attesa di bank-sync")
+        deposit = last_closing(conn, "deposito")
+        if accounts and deposit:
+            own = conn.execute("SELECT label FROM account WHERE uid=?", (DEPOSIT_UID,)).fetchone()
+            accounts.append({"label": (own and own["label"]) or "Deposito", "kind": DEPOSIT_KIND,
+                             "balance": deposit[1], "updated_at": deposit[0],
+                             "balance_source": f"ultimo estratto, fermo al {deposit[0]}"})
         if accounts:
             o.append("<h2>Conti</h2><table><tr><th>Conto</th><th class='n'>Saldo</th>"
                      "<th>Fonte</th><th>Aggiornato</th></tr>")
             for a in accounts:
-                label = a["label"] or ("Operativo" if a["kind"] == "CACC" else a["kind"])
+                label = a["label"] or {"CACC": "Operativo", "SVGS": "Pocket"}.get(
+                    a["kind"], a["kind"])
                 src = a["balance_source"] or ""
                 o.append(f"<tr><td>{html.escape(label)}</td>"
-                         f"<td class='n'>{money(a['balance'] or 0)}</td>"
+                         f"<td class='n'>"
+                         f"{'non disponibile' if a['balance'] is None else money(a['balance'])}</td>"
                          f"<td class='muted'>{html.escape(src[:46])}</td>"
                          f"<td class='muted'>{(a['updated_at'] or '')[:16].replace('T', ' ')}</td></tr>")
             o.append("</table>")
@@ -1831,6 +2089,14 @@ def report(conn: sqlite3.Connection, out: Path, month: str = "") -> dict:
 DEFAULT_DB = Path.home() / ".hermes" / "finance" / "finance.db"
 DEFAULT_OUT = Path.home() / ".hermes" / "finance" / "dashboard.html"
 
+# `known` is not here: it writes its export file
+READ_COMMANDS = {"check", "periods", "pending", "review", "audit", "list", "query",
+                 "insights", "subscriptions", "anomalies"}
+# a bare name only reads; an argument is a write unless the pragma takes an object name
+PRAGMA_READ_RE = re.compile(
+    r"\s*pragma\s+(\w+\.)?(\w+|(table_x?info|index_list|index_x?info|foreign_key_list|"
+    r"table_list|integrity_check|quick_check)\s*\(\s*[\w'\"]+\s*\))\s*;?\s*\Z", re.I)
+
 
 def main() -> None:
     p = argparse.ArgumentParser(prog="finance-ledger")
@@ -1843,7 +2109,8 @@ def main() -> None:
 
     rep = sub.add_parser("report", help="rebuild the dashboard")
     rep.add_argument("--db", type=Path, default=DEFAULT_DB)
-    rep.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    rep.add_argument("--out", type=Path, default=None,
+                     help="default: dashboard.html, con --month dashboard-YYYY-MM.html")
     rep.add_argument("--month", default="", help="YYYY-MM, solo quel mese")
 
     ls = sub.add_parser("list", help="statements and reconcile status")
@@ -1888,10 +2155,15 @@ def main() -> None:
     bss = sub.add_parser("bank-session", help="exchange the consent code for a session")
     bss.add_argument("code")
 
-    al = sub.add_parser("account-label", help="name an account yourself")
+    al = sub.add_parser("account-label", help="name the deposit, or another account with --uid")
     al.add_argument("label")
     al.add_argument("--db", type=Path, default=DEFAULT_DB)
-    al.add_argument("--uid", default="")
+    al.add_argument("--uid", default="", help="uid from the account table; default: the deposit")
+
+    rs = sub.add_parser("remap-savings", help="one-shot: move the SVGS rows from deposito to "
+                                              "pocket (dry run without --apply)")
+    rs.add_argument("--db", type=Path, default=DEFAULT_DB)
+    rs.add_argument("--apply", action="store_true", help="write the changes")
 
     rl = sub.add_parser("reconcile-link",
                         help="mark an API row as the duplicate of a statement row")
@@ -1972,14 +2244,19 @@ def main() -> None:
                    else search_web(a.query, a.limit))
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return
-    conn = connect(a.db)
+    conn = connect_ro(a.db) if a.cmd in READ_COMMANDS else connect(a.db)
 
     if a.cmd == "ingest":
         results = [ingest(conn, pdf) for pdf in a.pdfs]
         results.append(report(conn, a.out))
         print(json.dumps(results, indent=2, ensure_ascii=False))
     elif a.cmd == "report":
-        print(json.dumps(report(conn, a.out, a.month), indent=2, ensure_ascii=False))
+        if a.month and not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", a.month):
+            raise SystemExit(f"mese non valido: {a.month} (serve YYYY-MM)")
+        # one month must not replace the complete page
+        out = a.out or (DEFAULT_OUT.with_name(f"dashboard-{a.month}.html") if a.month
+                        else DEFAULT_OUT)
+        print(json.dumps(report(conn, out, a.month), indent=2, ensure_ascii=False))
     elif a.cmd == "list":
         print(json.dumps(summary(conn)["statements"], indent=2, ensure_ascii=False))
     elif a.cmd == "pending":
@@ -2011,6 +2288,9 @@ def main() -> None:
     elif a.cmd == "query":
         if not a.sql.strip().lower().startswith(("select", "with", "pragma", "explain")):
             raise SystemExit("solo query in lettura (select/with/pragma/explain)")
+        # the connection refuses writes to the file; a pragma can also change the connection
+        if a.sql.strip().lower().startswith("pragma") and not PRAGMA_READ_RE.match(a.sql):
+            raise SystemExit("pragma non ammesso: solo quelli che leggono, es. table_info(txn)")
         try:
             rows = conn.execute(a.sql).fetchmany(200)
         except sqlite3.Error as exc:
@@ -2028,25 +2308,22 @@ def main() -> None:
     elif a.cmd == "reconcile":
         print(json.dumps(reconcile(conn), indent=2, ensure_ascii=False))
     elif a.cmd == "account-label":
-        row = (conn.execute("SELECT uid FROM account WHERE uid=?", (a.uid,)).fetchone()
-               if a.uid else
-               conn.execute("SELECT uid FROM account WHERE kind<>'CACC' LIMIT 1").fetchone())
-        if not row:
-            raise SystemExit("nessun conto da etichettare: esegui prima bank-sync")
-        conn.execute("UPDATE account SET label=? WHERE uid=?", (a.label, row["uid"]))
+        uid = a.uid or DEPOSIT_UID
+        if not a.uid:
+            conn.execute("INSERT OR IGNORE INTO account (uid, kind) VALUES (?,?)",
+                         (DEPOSIT_UID, DEPOSIT_KIND))
+        if not conn.execute("UPDATE account SET label=? WHERE uid=?", (a.label, uid)).rowcount:
+            raise SystemExit(f"conto sconosciuto: {uid}")
         conn.commit()
-        print(f"etichettato {row['uid']} come '{a.label}'")
+        print(f"etichettato {uid} come '{a.label}'")
+    elif a.cmd == "remap-savings":
+        print(remap_savings(conn, a.apply))
     elif a.cmd == "bank-sync":
-        print(json.dumps(bank_sync(conn, a.days), indent=2, ensure_ascii=False))
-        left = session_days_left()
-        if left is not None and left <= 21:
-            import subprocess as _sp
-            msg = (f"Consenso bancario in scadenza tra {left} giorni (Enable Banking).\n\n"
-                   "Per rinnovarlo:\n"
-                   "1. sudo -u hermes env HOME=/home/hermes finance-ledger bank-auth\n"
-                   "2. apri il link, autorizza Revolut, incolla il codice a:\n"
-                   "   finance-ledger bank-session <codice>")
-            _sp.run(["/usr/local/sbin/hermes-notify"], input=msg, text=True, check=False)
+        # the consent expiry is announced by the daily guard, which can notify; this job cannot
+        result = bank_sync(conn, a.days)
+        print(json.dumps(result, indent=2, ensure_ascii=False), flush=True)
+        if result["problems"]:      # flushed first, so the alert ends with the reason
+            raise SystemExit("bank-sync incompleto: " + "; ".join(result["problems"]))
     elif a.cmd == "review":
         rows = review(conn)
         if not rows:

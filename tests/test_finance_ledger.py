@@ -1,0 +1,759 @@
+"""finance-ledger, driven through its command line on synthetic databases.
+
+Every name, amount and date here is invented. The network is never reached: the bank is
+replaced at `_eb_get`, the PDF reader by a fake `pdftotext` that prints a text file.
+"""
+
+import contextlib
+import datetime
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import sqlite3
+import sys
+import tempfile
+import unittest
+import warnings
+from pathlib import Path
+from unittest import mock
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "finance-ledger.py"
+TODAY = datetime.date(2030, 3, 20)
+
+
+class Today(datetime.date):
+    @classmethod
+    def today(cls):
+        return cls(TODAY.year, TODAY.month, TODAY.day)
+
+
+class LedgerCase(unittest.TestCase):
+    """A throwaway home, a fresh copy of the module, a fixed today."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="finance-test-"))
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home),
+                                           "HERMES_HOME": str(self.home / ".hermes")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.dir = self.home / ".hermes" / "finance"
+        self.db = self.dir / "finance.db"
+        # main() leaves its connection to the end of the process, which here never comes
+        warnings.simplefilter("ignore", ResourceWarning)
+        no_cache = mock.patch.object(sys, "dont_write_bytecode", True)
+        no_cache.start()
+        self.addCleanup(no_cache.stop)
+        spec = importlib.util.spec_from_file_location("finance_ledger", SCRIPT)
+        self.ledger = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(sys.modules, {"finance_ledger": self.ledger}):
+            spec.loader.exec_module(self.ledger)
+        self.ledger.date = Today
+
+    def cli(self, *argv):
+        """Run one command; returns (exit code, stdout, stderr)."""
+        out, err = io.StringIO(), io.StringIO()
+        code = 0
+        with mock.patch.object(sys, "argv", ["finance-ledger", *map(str, argv)]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                self.ledger.main()
+            except SystemExit as exc:
+                if isinstance(exc.code, str):       # what the interpreter would do
+                    print(exc.code, file=sys.stderr)
+                    code = 1
+                else:
+                    code = exc.code or 0
+        return code, out.getvalue(), err.getvalue()
+
+    def ok(self, *argv):
+        code, out, err = self.cli(*argv)
+        self.assertEqual(code, 0, err)
+        return out
+
+    # -- arranging a database
+
+    def sql(self, statement, args=()):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.db)
+        try:
+            rows = conn.execute(statement, args).fetchall()
+            conn.commit()
+            return rows
+        finally:
+            conn.close()
+
+    def new_db(self):
+        self.ledger.connect(self.db).close()
+
+    def statement(self, start, end, summary, sid="s1", reconciled=1, partial=0):
+        """summary: {product: (opening, out, into, closing)}, as the PDF prints it, or None."""
+        text = None
+        if summary is not None:
+            text = json.dumps({p: dict(zip(("opening", "out", "into", "closing"), v))
+                               for p, v in summary.items()})
+            for product in summary:
+                self.sql("INSERT INTO product_cover VALUES (?,?) ON CONFLICT(product) DO UPDATE"
+                         " SET covered_until=MAX(covered_until, excluded.covered_until)",
+                         (product, end))
+        self.sql("INSERT INTO statement (id, filename, imported_at, period_start, period_end,"
+                 " partial, reconciled, rows, seen, problems, summary)"
+                 " VALUES (?,?,?,?,?,?,?,0,0,'',?)",
+                 (sid, f"{sid}.pdf", end, start, end, partial, reconciled, text))
+
+    def row(self, table, uuid, product, day, amount, name="Emporio Prova", bucket="purchase",
+            category="Da classificare", sid="s1", merchant=None, note=None):
+        """One ledger row. merchant: category to store for the merchant, if any."""
+        key = self.ledger.merchant_key(name)
+        self.sql(f"INSERT INTO {table} (id, statement_id, product, date, amount, merchant_raw,"
+                 " merchant_key, category, bucket, note) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                 (f"{uuid}:{product}", sid if table == "fact_stmt" else "bank", product, day,
+                  amount, name, key, category, bucket, note))
+        self.sql("INSERT OR IGNORE INTO merchant (key, name) VALUES (?,?)", (key, name))
+        if merchant:
+            self.sql("UPDATE merchant SET category=?, confidence=1 WHERE key=?", (merchant, key))
+
+    def stmt_row(self, *args, **kw):
+        self.row("fact_stmt", *args, **kw)
+
+    def feed_row(self, *args, **kw):
+        self.row("fact_feed", *args, **kw)
+
+    def account(self, kind, balance, source="api", updated="2030-03-20T08:30:00+01:00"):
+        self.sql("INSERT INTO account (uid, name, kind, iban_last4, balance, balance_source,"
+                 " currency, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                 (f"uid-{kind}", "Persona Inventata", kind, "0000", balance, source, "EUR", updated))
+
+    def dump(self, *tables):
+        return {t: self.sql(f"SELECT * FROM {t} ORDER BY 1") for t in tables}
+
+
+# The view exactly as the version before this change stored it on the box.
+OLD_VIEW = """
+CREATE VIEW IF NOT EXISTS txn AS
+  SELECT f.id, f.statement_id, f.product, f.date, f.amount, f.balance_after,
+         f.amount_printed, f.check_ok, f.merchant_raw, f.merchant_key,
+         COALESCE((SELECT category FROM merchant m WHERE m.key = f.merchant_key), f.category)
+           AS category,
+         f.bucket, f.note, f.bank_status
+  FROM fact_stmt f
+  WHERE f.bucket <> 'duplicate'
+  UNION ALL
+  SELECT f.id, 'bank', f.product, f.date, f.amount, NULL, NULL, 1,
+         f.merchant_raw, f.merchant_key,
+         COALESCE((SELECT category FROM merchant m WHERE m.key = f.merchant_key), f.category),
+         f.bucket, f.note, f.bank_status
+  FROM fact_feed f
+  WHERE f.bucket <> 'duplicate'
+"""
+
+READ_COMMANDS = [("check",), ("periods",), ("pending",), ("review",), ("audit",), ("list",),
+                 ("query", "SELECT COUNT(*) n FROM txn"), ("insights",), ("subscriptions",),
+                 ("anomalies",)]
+
+
+class SchemaTest(LedgerCase):
+    def test_a_fresh_database_opens(self):
+        self.assertEqual(json.loads(self.ok("list")), [])
+        self.assertEqual(self.db.stat().st_mode & 0o777, 0o600)
+
+    def test_read_commands_leave_the_database_alone(self):
+        self.new_db()
+        self.stmt_row("a1", "conto", "2030-01-10", -12.0)
+        before = hashlib.sha256(self.db.read_bytes()).hexdigest()
+        # a directory without write permission also refuses a journal file
+        self.dir.chmod(0o500)
+        self.addCleanup(self.dir.chmod, 0o700)
+        for command in READ_COMMANDS:
+            with self.subTest(command=command[0]):
+                self.ok(*command)
+                self.assertEqual(hashlib.sha256(self.db.read_bytes()).hexdigest(), before)
+
+    def test_write_commands_do_not_rebuild_a_current_schema(self):
+        self.new_db()
+        before = self.sql("PRAGMA schema_version")
+        self.ok("mark-asked", "nessuno")
+        self.assertEqual(self.sql("PRAGMA schema_version"), before)
+
+    def test_first_run_after_an_upgrade_replaces_the_view_and_no_row(self):
+        self.new_db()
+        self.stmt_row("a1", "conto", "2030-01-10", -12.0)
+        self.feed_row("b1", "conto", "2030-02-10", -7.0)
+        self.sql("DROP VIEW txn")
+        self.sql(OLD_VIEW)
+        rows = self.dump("fact_stmt", "fact_feed", "merchant", "product_cover")
+        self.ok("check")
+        stored = self.sql("SELECT sql FROM sqlite_master WHERE name='txn'")[0][0]
+        self.assertIn("covered_until", stored)
+        self.assertEqual(self.dump("fact_stmt", "fact_feed", "merchant", "product_cover"), rows)
+        # and only once
+        version = self.sql("PRAGMA schema_version")
+        self.ok("check")
+        self.assertEqual(self.sql("PRAGMA schema_version"), version)
+
+
+class QueryTest(LedgerCase):
+    def setUp(self):
+        super().setUp()
+        self.new_db()
+        self.stmt_row("a1", "conto", "2030-01-10", -12.0)
+
+    def test_reads(self):
+        self.assertEqual(json.loads(self.ok(
+            "query", "WITH t AS (SELECT amount FROM txn) SELECT SUM(amount) v FROM t")),
+            [{"v": -12.0}])
+        columns = json.loads(self.ok("query", "PRAGMA table_info(fact_stmt)"))
+        self.assertIn("merchant_raw", [c["name"] for c in columns])
+        self.assertEqual(json.loads(self.ok("query", "pragma user_version;")),
+                         [{"user_version": 0}])
+
+    def test_refuses_every_write(self):
+        before = self.dump("fact_stmt", "merchant")
+        for text in ("WITH t AS (SELECT 'a1:conto' id) DELETE FROM fact_stmt"
+                     " WHERE id IN (SELECT id FROM t)",
+                     "WITH t AS (SELECT 1) UPDATE merchant SET category='Spesa'",
+                     "PRAGMA user_version = 5", "PRAGMA query_only=OFF",
+                     "PRAGMA journal_mode(wal)", "PRAGMA main.user_version(7)",
+                     "DELETE FROM fact_stmt"):
+            with self.subTest(sql=text):
+                code, out, err = self.cli("query", text)
+                self.assertEqual((code, out), (1, ""))
+                self.assertTrue(err.strip())
+        self.assertEqual(self.dump("fact_stmt", "merchant"), before)
+
+
+class HealthyMonth(LedgerCase):
+    """January: conto 100 -> 270, deposito 500 -> 520, and a bank that agrees.
+
+    conto   +250 salary, -50 groceries, -30 shoes                 = closing 270
+            -5 on the last day after the close, -20 in February   = balance 245
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.new_db()
+        self.statement("2030-01-01", "2030-01-31",
+                       {"conto": (100, 80, 250, 270), "deposito": (500, 0, 20, 520)})
+        self.stmt_row("s1", "conto", "2030-01-05", 250.0, "Ditta Prova", bucket="income")
+        self.stmt_row("s2", "conto", "2030-01-12", -50.0)
+        self.stmt_row("s3", "conto", "2030-01-20", -30.0, "Calzature Prova")
+        self.stmt_row("s4", "deposito", "2030-01-31", 20.0, "Interessi", bucket="internal")
+        self.feed_row("f2", "conto", "2030-01-12", -50.0)          # twin of s2
+        self.feed_row("f5", "conto", "2030-01-31", -5.0, "Bar Prova")
+        self.feed_row("f6", "conto", "2030-02-10", -20.0, "Libri Prova")
+        self.account("CACC", 245.0)
+        self.account("SVGS", 520.0, "derivato: chiusura 2030-01-31 + movimenti successivi")
+
+    def assertDiffers(self, *expected):
+        out = self.ok("check")
+        self.assertIn("archivio: differenza", out)
+        self.assertNotIn("archivio: quadra", out)
+        for text in expected:
+            self.assertIn(text, out)
+
+
+class CheckTest(HealthyMonth):
+    def test_a_healthy_month_still_says_quadra(self):
+        out = self.ok("check")
+        self.assertIn("estratto: quadra", out)
+        self.assertIn("archivio: quadra", out)
+        self.assertIn("conto: saldo verificato dalla catena (245.00)", out)
+        self.assertNotIn("differenza", out)
+
+    def test_a_row_lost_inside_the_period_shows_with_its_exact_amount(self):
+        self.sql("DELETE FROM fact_stmt WHERE id='s3:conto'")
+        self.assertDiffers("conto", "differenza +30.00")
+
+    def test_a_bogus_feed_row_inside_the_period_shows(self):
+        self.feed_row("f9", "conto", "2030-01-15", -7.25, "Riga Inesistente")
+        self.assertDiffers("conto", "differenza -7.25")
+
+    def test_a_product_the_bank_does_not_report_is_checked_too(self):
+        self.sql("DELETE FROM fact_stmt WHERE id='s4:deposito'")
+        self.assertDiffers("deposito", "differenza -20.00")
+
+    def test_a_wrong_balance_still_shows(self):
+        self.sql("UPDATE account SET balance=200 WHERE kind='CACC'")
+        self.assertDiffers("conto: catena 245.00 contro saldo 200.00")
+
+    def test_the_balance_is_compared_even_when_every_feed_row_has_its_twin(self):
+        self.sql("DELETE FROM fact_feed WHERE id='f5:conto'")
+        self.assertDiffers("conto: catena 250.00 contro saldo 245.00")
+        self.sql("UPDATE account SET balance=250 WHERE kind='CACC'")
+        self.assertIn("conto: saldo verificato dalla catena (250.00)", self.ok("check"))
+
+    def test_statements_without_a_bank_say_nothing_about_balances(self):
+        self.sql("DELETE FROM fact_feed")
+        self.sql("DELETE FROM account")
+        out = self.ok("check")
+        self.assertIn("archivio: quadra", out)
+        self.assertNotIn("nota:", out)
+
+    def test_a_derived_balance_never_verifies_itself(self):
+        lines = [l for l in self.ok("check").splitlines() if "deposito" in l]
+        self.assertTrue(any("non verificabile" in l for l in lines), lines)
+        self.assertFalse(any("verificato" in l for l in lines), lines)
+
+    def test_a_missing_balance_is_not_verifiable(self):
+        self.sql("UPDATE account SET balance=NULL WHERE kind='CACC'")
+        out = self.ok("check")
+        self.assertIn("conto: non verificabile", out)
+        self.assertNotIn("saldo verificato", out)
+
+    def test_a_product_missing_from_the_summary_is_named(self):
+        self.feed_row("f8", "pocket", "2030-01-18", 3.0, "Pocket", bucket="internal")
+        self.assertIn("pocket: non verificabile, assente dal riepilogo", self.ok("check"))
+
+    def test_a_balance_older_than_the_movements_is_not_verifiable(self):
+        # what a failed balance call leaves behind: yesterday's balance, today's rows
+        self.sql("UPDATE account SET updated_at='2030-02-03T08:30:00+01:00' WHERE kind='CACC'")
+        out = self.ok("check")
+        self.assertIn("conto: non verificabile, saldo del 2030-02-03", out)
+        self.assertIn("archivio: quadra", out)
+
+
+class ReconcileTest(HealthyMonth):
+    def flag(self, month="2030-01"):
+        """Run reconcile, then read the month the way the user does."""
+        self.evidence = json.loads(self.ok("reconcile"))
+        lines = [l for l in self.ok("periods").splitlines() if l.startswith(month)]
+        self.assertEqual(len(lines), 1, lines)
+        return lines[0]
+
+    def test_a_healthy_month_is_reconciled(self):
+        line = self.flag()
+        self.assertIn(" riconciliato", line)
+        self.assertNotIn("NON", line)
+
+    def test_a_row_lost_later_takes_the_flag_back(self):
+        self.flag()
+        self.sql("DELETE FROM fact_stmt WHERE id='s3:conto'")
+        line = self.flag()
+        self.assertIn("NON riconciliato", line)
+        self.assertIn("differenza +30.00", line)
+
+    def test_a_wrong_balance_takes_the_flag_back(self):
+        self.flag()
+        self.sql("UPDATE account SET balance=200 WHERE kind='CACC'")
+        line = self.flag()
+        self.assertIn("NON riconciliato", line)
+        self.assertIn("catena 245.00 contro saldo 200.00", line)
+
+    def test_no_real_balance_means_not_verifiable(self):
+        for change in ("UPDATE account SET balance=NULL WHERE kind='CACC'",
+                       "DELETE FROM account WHERE kind='CACC'",
+                       "DELETE FROM account"):
+            with self.subTest(change):
+                self.sql(change)
+                line = self.flag()
+                self.assertIn("NON riconciliato", line)
+                self.assertIn("non verificabile", line)
+
+    def test_a_statement_without_summary_is_not_verifiable(self):
+        self.statement("2029-12-01", "2029-12-31", None, sid="s0")
+        self.assertIn("non verificabile", self.flag("2029-12"))
+
+    def test_a_file_that_does_not_add_up_cannot_give_a_reconciled_month(self):
+        self.sql("UPDATE statement SET reconciled=0")
+        self.assertIn("NON riconciliato", self.flag())
+
+    def test_every_statement_of_the_month_must_hold(self):
+        # two halves: the second one is fine, the first one printed 10 less going out
+        self.sql("DELETE FROM statement")
+        self.statement("2030-01-01", "2030-01-15", {"conto": (100, 40, 250, 310)}, sid="h1")
+        self.statement("2030-01-16", "2030-01-31", {"conto": (300, 30, 0, 270)}, sid="h2")
+        line = self.flag()
+        self.assertIn("NON riconciliato", line)
+        self.assertIn("in archivio 50.00/250.00, l'estratto dice 40.00/250.00", line)
+
+    def test_a_partial_statement_replaced_by_the_whole_month_does_not_count(self):
+        # taken on the 12th before a later purchase of the same day
+        self.statement("2030-01-01", "2030-01-12", {"conto": (100, 40, 250, 310)}, sid="p1",
+                       partial=1)
+        self.assertNotIn("NON", self.flag())
+
+    def test_the_two_balance_figures_use_the_same_rows(self):
+        self.flag()
+        self.assertEqual(self.evidence[0]["balance_if_chain_holds"],
+                         {"conto": 245.0, "deposito": 520.0})
+
+
+class Bank:
+    """Stands in for the bank's API: balances and pages of transactions, per account."""
+
+    def __init__(self):
+        self.balances = {"u-conto": 100.0, "u-risparmio": 0.0}
+        self.pages = {}
+
+    def get(self, path):
+        uid, what = re.match(r"/accounts/([^/]+)/(\w+)", path).groups()
+        if what == "balances":
+            value = self.balances[uid]
+            if isinstance(value, Exception):
+                raise value
+            if value is None:
+                return {"balances": [{"balance_type": "XPCD", "balance_amount": {"amount": "1.00"}}]}
+            return {"balances": [{"balance_type": "ITAV", "balance_amount": {
+                "amount": f"{value:.2f}", "currency": "EUR"}}]}
+        pages = self.pages.get(uid, [[]])
+        at = int((re.search(r"continuation_key=(\d+)", path) or [0, 0])[1])
+        answer = {"transactions": pages[at]}
+        if at + 1 < len(pages):
+            answer["continuation_key"] = str(at + 1)
+        return answer
+
+
+def movement(ref, amount, name="Emporio Prova", status="BOOK", **dates):
+    return {"entry_reference": ref, "status": status, **dates,
+            "transaction_amount": {"amount": f"{abs(amount):.2f}", "currency": "EUR"},
+            "credit_debit_indicator": "DBIT" if amount < 0 else "CRDT",
+            "creditor": {"name": name}}
+
+
+class BankCase(LedgerCase):
+    accounts = [("u-conto", "CACC")]
+    days_left = 90
+
+    def setUp(self):
+        super().setUp()
+        self.new_db()
+        self.bank = Bank()
+        self.ledger._eb_get = self.bank.get
+        home = self.home / ".hermes" / "enablebanking"
+        home.mkdir()
+        until = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
+            days=self.days_left, hours=1)
+        (home / "session.json").write_text(json.dumps({
+            "access": {"valid_until": until.isoformat()},
+            "accounts": [{"uid": uid, "cash_account_type": kind, "name": "Persona Inventata",
+                          "currency": "EUR", "account_id": {"iban": "XX00INVENTATO0000"}}
+                         for uid, kind in self.accounts]}))
+
+
+class BankSyncTest(BankCase):
+    def test_a_good_sync_stores_rows_and_balance(self):
+        self.bank.pages["u-conto"] = [[movement("m1", -9.5, booking_date="2030-03-18")]]
+        self.ok("bank-sync")
+        self.assertEqual(self.sql("SELECT id, date, amount, note FROM fact_feed"),
+                         [("m1:conto", "2030-03-18", -9.5, None)])
+        self.assertEqual(self.sql("SELECT balance, balance_source FROM account"), [(100.0, "api")])
+
+    def test_a_failed_balance_keeps_the_old_one_and_still_saves_the_rows(self):
+        self.ok("bank-sync")
+        self.sql("UPDATE account SET updated_at='2030-03-13T08:30:00+01:00'")
+        before = self.dump("account")
+        for failure in (OSError("HTTP Error 503"), None):      # no answer, no usable answer
+            with self.subTest(failure=failure):
+                self.bank.balances["u-conto"] = failure
+                ref = f"m-{failure}"
+                self.bank.pages["u-conto"] = [[movement(ref, -9.5, booking_date="2030-03-18")]]
+                code, out, err = self.cli("bank-sync")
+                self.assertEqual(code, 1)
+                self.assertIn("saldo CACC", err)
+                self.assertIn('"balance": 100.0', out)
+                self.assertEqual(self.dump("account"), before)
+                self.assertEqual(self.sql("SELECT COUNT(*) FROM fact_feed WHERE id=?",
+                                          (f"{ref}:conto",)), [(1,)])
+
+    def test_a_balance_never_received_is_not_shown_as_zero(self):
+        self.bank.balances["u-conto"] = OSError("HTTP Error 503")
+        self.bank.pages["u-conto"] = [[movement("m1", -9.5, booking_date="2030-03-18")]]
+        self.assertEqual(self.cli("bank-sync")[0], 1)
+        self.ok("report")
+        accounts = (self.dir / "dashboard.html").read_text().split("<h2>Conti</h2>")[1]
+        self.assertIn("non disponibile", accounts.split("</table>")[0])
+        self.assertNotIn("€ 0,00", accounts.split("</table>")[0])
+
+    def test_pages_left_behind_are_reported(self):
+        pages = [[movement(f"p{i}", -1.0 - i, booking_date="2030-03-18")] for i in range(11)]
+        self.bank.pages["u-conto"] = pages
+        code, _, err = self.cli("bank-sync")
+        self.assertEqual(code, 1)
+        self.assertIn("movimenti CACC", err)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM fact_feed"), [(10,)])
+        self.bank.pages["u-conto"] = pages[:10]
+        self.ok("bank-sync")
+
+    def test_a_row_without_booking_date_gets_the_best_date_known(self):
+        self.bank.pages["u-conto"] = [[
+            movement("v", -1.0, status="PDNG", value_date="2030-03-17",
+                     transaction_date="2030-03-16"),
+            movement("t", -2.0, status="PDNG", transaction_date="2030-03-15"),
+            movement("n", -3.0, status="PDNG")]]
+        self.assertEqual(json.loads(self.ok("bank-sync"))["provisional_dates"], 3)
+        rows = {i: (day, note) for i, day, note in
+                self.sql("SELECT id, date, note FROM fact_feed")}
+        self.assertEqual({i: day for i, (day, _) in rows.items()},
+                         {"v:conto": "2030-03-17", "t:conto": "2030-03-15",
+                          "n:conto": "2030-03-20"})
+        self.assertTrue(all("provvisoria" in note for _, note in rows.values()), rows)
+        # once booked, the real date replaces the provisional one, and only that one
+        self.sql("UPDATE fact_feed SET note='duplicato di x' WHERE id='t:conto'")
+        self.bank.pages["u-conto"] = [[movement(i, -1.0, booking_date="2030-03-19")
+                                       for i in "vt"]]
+        self.ok("bank-sync")
+        self.assertEqual(self.sql("SELECT id, date, note FROM fact_feed WHERE id<>'n:conto'"
+                                  " ORDER BY id"),
+                         [("t:conto", "2030-03-15", "duplicato di x"),
+                          ("v:conto", "2030-03-19", None)])
+
+
+class ConsentTest(BankCase):
+    days_left = 5
+
+    def test_a_consent_near_its_end_does_not_call_the_root_only_notifier(self):
+        refused = PermissionError(13, "Permission denied: /usr/local/sbin/hermes-notify")
+        with mock.patch("subprocess.run", side_effect=refused):
+            self.assertEqual(json.loads(self.ok("bank-sync"))["days_left"], 5)
+
+
+class ReportTest(LedgerCase):
+    def setUp(self):
+        super().setUp()
+        self.new_db()
+
+    def page(self, name="dashboard.html"):
+        return (self.dir / name).read_text(encoding="utf-8")
+
+    def average(self, name="dashboard.html"):
+        """(amount, days) as printed in the "Media al giorno" box."""
+        box = self.page(name).split("Media al giorno")[1]
+        amount = re.search(r"€ ([\d.,]+)", box).group(1)
+        return amount, int(re.search(r"su (\d+) giorni", box).group(1))
+
+    def test_average_counts_the_days_only_the_feed_covers(self):
+        # a 3-day statement, then the feed up to the 20th: 200 over 20 days, not over 3
+        self.statement("2030-03-01", "2030-03-03", {"conto": (300, 20, 0, 280)}, partial=1)
+        self.stmt_row("a", "conto", "2030-03-02", -20.0)
+        self.feed_row("b", "conto", "2030-03-10", -180.0, "Libri Prova")
+        self.account("CACC", 100.0, updated="2030-03-20T08:30:00+01:00")
+        self.ok("report")
+        self.assertEqual(self.average(), ("10,00", 20))
+        self.assertEqual(self.average("dashboard-2030-03.html"), ("10,00", 20))
+
+    def test_average_per_month_uses_that_month_only(self):
+        self.statement("2030-01-31", "2030-02-02", {"conto": (300, 28, 0, 272)}, partial=1)
+        self.stmt_row("a", "conto", "2030-02-01", -28.0)
+        self.feed_row("b", "conto", "2030-03-05", -50.0, "Libri Prova")
+        self.account("CACC", 100.0, updated="2030-03-10T08:30:00+01:00")
+        self.ok("report")
+        self.assertEqual(self.average("dashboard-2030-02.html"), ("1,00", 28))
+        self.assertEqual(self.average("dashboard-2030-03.html"), ("5,00", 10))
+        self.assertEqual(self.average(), ("2,00", 39))      # 31/1 to 10/3
+
+    def test_average_never_counts_days_to_come(self):
+        self.statement("2030-03-01", "2030-03-31", {"conto": (300, 20, 0, 280)})
+        self.stmt_row("a", "conto", "2030-03-02", -20.0)
+        self.feed_row("b", "conto", "2030-04-02", -180.0, "Libri Prova")      # value date ahead
+        self.ok("report")
+        self.assertEqual(self.average("dashboard-2030-03.html"), ("1,00", 20))
+
+    def test_average_with_statements_only(self):
+        self.statement("2030-01-01", "2030-01-10", {"conto": (300, 20, 0, 280)}, partial=1)
+        self.stmt_row("a", "conto", "2030-01-02", -20.0)
+        self.ok("report")
+        self.assertEqual(self.average(), ("2,00", 10))
+
+    def test_a_month_goes_to_its_own_file(self):
+        self.stmt_row("a", "conto", "2030-01-02", -20.0)
+        self.stmt_row("b", "conto", "2030-02-02", -20.0)
+        self.ok("report")
+        whole = self.page()
+        out = json.loads(self.ok("report", "--month", "2030-01"))
+        self.assertEqual(out["dashboard"], str(self.dir / "dashboard-2030-01.html"))
+        self.assertEqual(self.page(), whole)
+        self.assertIn("gennaio 2030", self.page("dashboard-2030-01.html"))
+
+    def test_out_still_decides_the_file(self):
+        self.stmt_row("a", "conto", "2030-01-02", -20.0)
+        target = self.home / "altrove.html"
+        self.ok("report", "--month", "2030-01", "--out", target)
+        self.assertIn("gennaio 2030", target.read_text(encoding="utf-8"))
+        self.assertFalse((self.dir / "dashboard-2030-01.html").exists())
+
+    def test_a_month_that_is_not_a_month_is_refused(self):
+        for month in ("gennaio", "2030-13", "../2030-01"):
+            with self.subTest(month):
+                self.assertEqual(self.cli("report", "--month", month)[0], 1)
+
+
+class CategoryTest(LedgerCase):
+    def setUp(self):
+        super().setUp()
+        self.new_db()
+
+    def categories(self):
+        return {r["id"].split(":")[0]: r["category"] for r in
+                json.loads(self.ok("query", "SELECT id, category FROM txn"))}
+
+    def test_other_flows_show_their_own_category(self):
+        for table in ("fact_stmt", "fact_feed"):
+            for bucket, category in (("income", "Entrate"), ("transfer", "Trasferimenti"),
+                                     ("internal", "Trasferimenti"), ("refund", "Rimborsi")):
+                # the first row of a merchant was stored with its category, the later ones
+                # with the merchant's default
+                for n, stored in enumerate((category, "Da classificare")):
+                    with self.subTest(table=table, bucket=bucket, stored=stored):
+                        ref = f"{table}-{bucket}-{n}"
+                        self.row(table, ref, "conto", "2030-01-05", 10.0 + n, f"Nome {bucket}",
+                                 bucket=bucket, category=stored)
+                        self.assertEqual(self.categories()[ref], category)
+
+    def test_a_merchant_category_someone_chose_still_wins(self):
+        self.stmt_row("g", "conto", "2030-01-05", -10.0, "Persona Prova", bucket="transfer",
+                      category="Trasferimenti", merchant="Regali")
+        self.assertEqual(self.categories(), {"g": "Regali"})
+
+    def test_purchases_do_not_change(self):
+        # a label removed from the merchant must not come back from the row
+        self.stmt_row("a", "conto", "2030-01-05", -10.0, "Uno Prova", category="Spesa")
+        self.stmt_row("b", "conto", "2030-01-05", -11.0, "Due Prova", merchant="Salute")
+        self.feed_row("c", "conto", "2030-02-05", -12.0, "Uno Prova", category="Spesa")
+        self.assertEqual(self.categories(),
+                         {"a": "Da classificare", "b": "Salute", "c": "Da classificare"})
+
+
+class NameRulesTest(LedgerCase):
+    def test_internal_words_do_not_match_inside_other_words(self):
+        for name in ("Supermercato Eurospin", "Prosciutto Contorno Prova", "Laptop Upgrade"):
+            with self.subTest(name):
+                self.assertEqual(self.ledger.bucket_for(-10.0, name), "purchase")
+        for name in ("To EUR", "Bonifico to EUR", "Scambio from EUR", "From Conto potenziato",
+                     "Giro to conto 12", "Top up", "Conto deposito"):
+            with self.subTest(name):
+                self.assertEqual(self.ledger.bucket_for(-10.0, name), "internal")
+
+    def test_a_chain_is_not_found_inside_another_word(self):
+        for name, expected in {
+                "Caffe Espresso": "Bar e ristoranti", "Accessori Prova": "", "Insieme Prova": "",
+                "Vipera Giochi": "", "Garibaldi 12": "", "Autodisciplina Prova": "",
+                "Assisana Tessuti": "", "Cecchini Studio": "", "Scoop Prova": "",
+                "Asigmatica Prova": "", "Sereni Prova": "", "Okapi Giochi": "",
+                "Vitalogia Prova": "", "Catacomba Prova": "", "Esuberanza Danza": "",
+                "Zanzara Prova": "", "Rimango Qui": "", "Antemurale Prova": "",
+                "Nairobi Prova": "", "Fabbrico Centro": "", "Casa del Surgelato": ""}.items():
+            with self.subTest(name):
+                self.assertEqual(self.ledger.literal_category(name), expected)
+
+    def test_the_chains_themselves_are_still_found(self):
+        for category, names in {
+                "Spesa": ["Conad City", "Coop", "Unicoop Prova", "Ipercoop", "Iper", "In's Mercato",
+                          "INS 0123", "Aldi", "ALDI1234", "Sigma", "Todis", "Sisa", "Cecchi",
+                          "Penny Market", "Pam Local", "Pim", "Bennet", "Famila"],
+                "Trasporti": ["Eni Station", "ENI4567", "Esso", "ESSO 1234", "Q8 Easy", "Q8easy",
+                              "IP", "Api", "Tamoil", "Italo", "Uber *Trip", "Atac", "Radiotaxi"],
+                "Abbigliamento": ["Zara", "H&M", "HM", "Mango", "Temu.com", "Shein"],
+                "Casa e arredamento": ["Ikea", "Bricocenter", "Obi", "Leroy Merlin"],
+                "Elettronica": ["Unieuro", "Comet"], "Bar e ristoranti": ["Gelato Prova"]}.items():
+            for name in names:
+                with self.subTest(name):
+                    self.assertEqual(self.ledger.literal_category(name), category)
+
+
+STATEMENT = """
+Riepilogo del saldo
+Conto (conto corrente)          100,00 €     80,00 €     250,00 €     270,00 €
+{summary}
+Totale                          100,00 €     80,00 €     250,00 €     270,00 €
+Il saldo sul tuo estratto
+
+Transazioni del conto dal giorno 1 gennaio 2030 al giorno 31 gennaio 2030
+Data            Descrizione          Denaro in uscita    Denaro in entrata    Saldo
+5 gen 2030      Ditta Prova                              250,00 €             350,00 €
+                ID transazione: 00000000-0000-4000-8000-000000000001
+12 gen 2030     Emporio Prova        50,00 €                                  300,00 €
+                ID transazione: 00000000-0000-4000-8000-000000000002
+20 gen 2030     Calzature Prova      30,00 €                                  270,00 €
+                ID transazione: 00000000-0000-4000-8000-000000000003
+
+Transazioni dei Pocket dal giorno 1 gennaio 2030 al giorno 31 gennaio 2030
+Data            Descrizione          Denaro in uscita    Denaro in entrata    Saldo
+8 gen 2030      Pocket Prova                             40,00 €              40,00 €
+                ID transazione: 00000000-0000-4000-8000-000000000004
+9 gen 2030      Pocket Prova                             5,00 €               45,00 €
+                ID transazione: 00000000-0000-4000-8000-000000000005
+"""
+
+
+class PdfCase(LedgerCase):
+    """Real parser, fake `pdftotext`: a "PDF" here is its own text."""
+
+    def setUp(self):
+        super().setUp()
+        tools = self.home / "bin"
+        tools.mkdir()
+        (tools / "pdftotext").write_text('#!/bin/sh\ncat "$2"\n')
+        (tools / "pdftotext").chmod(0o755)
+        path = mock.patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
+        self.pdf = self.home / "estratto.pdf"
+
+    def ingest_text(self, text):
+        self.pdf.write_text(text, encoding="utf-8")
+        return json.loads(self.ok("ingest", self.pdf))[0]
+
+
+# What an older parser left behind the UUID: the page text that followed it, colons included.
+GLUED = " Segnala carta: scansiona il codice. Cambio 1,00 € = 1,08 $ Pagina 3 di 9 100% _"
+
+
+class IngestTest(PdfCase):
+    def ingest(self, summary):
+        return self.ingest_text(STATEMENT.format(summary=summary))
+
+    def test_a_complete_statement_reconciles(self):
+        result = self.ingest("Pocket personali e di gruppo  0,00 €  0,00 €  45,00 €  45,00 €")
+        self.assertEqual((result["reconciled"], result["rows"], result["problems"]),
+                         (True, 5, []))
+        self.assertTrue(result["archive"]["ok"])
+
+    def test_a_row_stored_with_text_glued_to_its_id_is_already_there(self):
+        self.new_db()
+        self.stmt_row("00000000-0000-4000-8000-000000000004" + GLUED, "pocket", "2030-01-08",
+                      40.0, "Pocket Prova", bucket="internal", sid="s0")
+        # the other leg of a transfer has the same UUID and is another row
+        self.stmt_row("00000000-0000-4000-8000-000000000005" + GLUED, "conto", "2029-12-31",
+                      -5.0, "Pocket Prova", bucket="internal", sid="s0")
+        result = self.ingest("Pocket personali e di gruppo  0,00 €  0,00 €  45,00 €  45,00 €")
+        self.assertEqual((result["reconciled"], result["rows"], result["already_present"]),
+                         (True, 4, 1))
+        self.assertTrue(result["archive"]["ok"], result["archive"])
+        self.assertEqual(self.sql("SELECT amount FROM txn WHERE product='pocket' ORDER BY amount"),
+                         [(5.0,), (40.0,)])
+
+    def test_a_product_missing_from_the_summary_is_a_problem(self):
+        result = self.ingest("")
+        self.assertFalse(result["reconciled"])
+        self.assertEqual(len(result["problems"]), 1)
+        self.assertIn("pocket: manca dal riepilogo", result["problems"][0])
+        self.assertIn("2030-01-08", result["problems"][0])
+        self.assertIn("estratto: NON quadra", self.ok("check"))
+
+
+class RekeyTest(LedgerCase):
+    def test_keys_are_recomputed_on_both_sources(self):
+        self.new_db()
+        self.stmt_row("a", "conto", "2030-01-05", -10.0, "Emporio Prova", merchant="Shopping")
+        self.stmt_row("d", "conto", "2030-01-06", -11.0, "Doppio Prova", bucket="duplicate")
+        self.feed_row("a", "conto", "2030-01-05", -10.0, "Emporio Prova")     # hidden twin
+        self.feed_row("b", "conto", "2030-03-05", -12.0, "Libri Prova")
+        rows = self.dump("fact_stmt", "fact_feed")
+        # keys as an older normaliser left them, the category attached to the old one
+        for table in ("fact_stmt", "fact_feed"):
+            self.sql(f"UPDATE {table} SET merchant_key='x ' || merchant_key")
+        self.sql("UPDATE merchant SET key='x ' || key")
+        self.assertIn("rekey: 4 righe", self.ok("rekey"))
+        self.assertEqual(self.dump("fact_stmt", "fact_feed"), rows)
+        self.assertEqual(self.sql("SELECT key, category FROM merchant ORDER BY key"),
+                         [("doppio prova", "Da classificare"), ("emporio prova", "Shopping"),
+                          ("libri prova", "Da classificare")])
+        self.assertIn("rekey: 0 righe", self.ok("rekey"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -65,6 +65,9 @@ può conoscere ciò che è arrivato dopo. Non è un errore e non va "aggiustato"
 
 Il flag che conta è nel database, tabella `period`: `reconciled` 1 o 0 per mese, con la
 base usata (`saldo` o `totali`) e la data del controllo. `finance-ledger periods` lo mostra.
+Vale 1 solo se le righe di ogni estratto del mese tornano e almeno un saldo dato dalla banca è
+stato confrontato. Altrimenti è 0 e la nota dice perché: una differenza con la cifra esatta,
+oppure "non verificabile". `reconcile` lo riscrive ogni volta, quindi un 1 può tornare 0.
 
 Il giudice non è la somma delle uscite, è la **catena dei saldi**: chiusura dell'estratto +
 movimenti successivi. Se quella quadra col saldo del conto, il periodo è sano.
@@ -98,8 +101,18 @@ che coprono gli stessi giorni. In quel caso dillo con la differenza esatta e non
 `finance-ledger check` mostra i due livelli per ogni estratto e le note (le differenze
 lordo/netto sugli interessi sono normali, non sono errori).
 
-Se l'archivio dice "non verificabile" significa che quel file è stato importato prima che il
-riepilogo venisse salvato: se il PDF esiste ancora, `finance-ledger backfill <pdf>` lo recupera.
+**"Non verificabile" non vuol dire "quadra" e non vuol dire "sbagliato"**: manca il termine di
+confronto. Riportalo con queste parole, mai come saldo verificato:
+
+- sull'archivio intero: il file è stato importato prima che il riepilogo venisse salvato. Se il
+  PDF esiste ancora, `finance-ledger backfill <pdf>` lo recupera;
+- su un prodotto, nelle note (`deposito: non verificabile, ...`): la banca non dà quel saldo,
+  oppure è più vecchio degli ultimi movimenti.
+
+Il **deposito** non ha un feed: la dashboard mostra la chiusura dell'ultimo estratto con "fermo
+al <data>". Riportalo con quella data, mai come saldo di oggi. Il conto che la banca chiama
+`SVGS` è il Pocket. `finance-ledger remap-savings` è una riparazione una tantum che lancia il
+proprietario dopo una copia del database: se `bank-sync` la chiede, dillo e fermati.
 
 After a successful import attach **two** files, each on its own line:
 
@@ -109,7 +122,9 @@ MEDIA:~/.hermes/finance/dashboard-<YYYY-MM>.html
 ```
 
 The first is everything, the second is the month you just imported. If the user asks for a
-specific month: `finance-ledger report --month 2026-10` and attach that file.
+specific month: `finance-ledger report --month 2026-10` writes only
+`~/.hermes/finance/dashboard-2026-10.html` (the complete `dashboard.html` stays as it is);
+attach that file. The path is in the `dashboard` field of the JSON.
 
 ## Guardare i dati quando servono
 
@@ -137,6 +152,16 @@ Never bind it to 0.0.0.0 and never expose the port.
 
 A month with a very large "out" is normal: most of it is pocket round-trips. Never report
 the gross movement as spending.
+
+## Rassegna degli abbonamenti
+
+Quando l'utente chiede perché gli abbonamenti di un mese sono alti, non usare il solo totale ricorrente o l'anomalia di categoria come dettaglio:
+
+1. Esegui `finance-ledger insights` e `finance-ledger subscriptions`. Il primo segnala scostamenti rispetto alla media; il secondo rileva pattern ricorrenti su più periodi. Nessuno dei due, da solo, è il totale documentato del mese.
+2. Esegui `finance-ledger report --month YYYY-MM` e leggi la dashboard mensile che scrive, `~/.hermes/finance/dashboard-<YYYY-MM>.html`: riporta il totale `Abbonamenti`, gli esercenti e i movimenti disponibili, e verifica se il mese o l'archivio è parziale.
+3. Se gli importi o le righe non coincidono, usa `finance-ledger query` per controllare i movimenti del mese in `fact_feed`, `fact_stmt` e nella vista `txn`, filtrando acquisti e categoria; confronta date, importi, ID e esercenti senza sommare le tabelle alla cieca, perché feed bancario ed estratto possono sovrapporsi o coprire finestre diverse. Un ID identico in feed ed estratto indica lo stesso movimento anche se le date cadono in mesi diversi: riconcilialo prima di contarlo. Se il dettaglio visibile non raggiunge il totale di categoria, non inventare le righe mancanti: dichiara lo scarto e le fonti coinvolte.
+4. Verifica i totali con aritmetica decimale e separa: abbonamenti identificati, addebiti ricorrenti probabili, spese con merchant non identificato e addebiti ripetuti da controllare. Un rilevatore può includere biglietti/trasporti ricorrenti e non includere servizi addebitati una sola volta nel periodo.
+5. Per spiegare il rialzo, evidenzia i movimenti più grandi e gli addebiti ripetuti con date/importi; chiamali duplicati solo quando ID o altri dati forti lo confermano. La descrizione del merchant (per esempio `PayPal *Netflix`) identifica l'etichetta del pagamento, non prova che l'addebito appartenga all'account del servizio dell'utente: se mostra la cronologia fatture o pagamenti del servizio, confronta data, importo e metodo di pagamento e segnala ogni discrepanza come non verificata, senza attribuirla con certezza. Non definire un merchant come abbonamento senza evidenza.
 
 ## Merchants: search, reason, classify — but never inside the import turn
 
@@ -171,8 +196,8 @@ thrown away afterwards.
 
 Classify inline only when `pending` returns three merchants or fewer.
 
-After every import this is your job in the same turn. You have a search command, so
-there is no excuse to leave a name you could have looked up:
+In the classification job, or inline for three merchants or fewer: you have a search
+command, so there is no excuse to leave a name you could have looked up:
 
 ```bash
 finance-ledger search "<nome esercente>" --limit 3   # Tavily, no browser
@@ -212,14 +237,11 @@ Then:
      When both fit, the code decides.
    - no code and no evidence: leave it unclassified instead of calling it a bar.
 7. **Ask the user only when the evidence is absent or contradictory**, five at most,
-   with movements and total, and mark them asked. Personal names behind card processors,
+   with movements and total, and mark them asked with `finance-ledger mark-asked <key>`
+   (one or more keys, as printed by `pending`). Personal names behind card processors,
    generic terminals: those are theirs to answer.
 8. Never invent. `Da classificare` is an honest state; a wrong category poisons every
    following month.
-
-Valid categories: Spesa, Bar e ristoranti, Trasporti, Casa e bollette, Salute,
-Shopping, Abbonamenti, Viaggi, Svago, Smoking, Pagamenti a rate, Regali,
-Tasse e burocrazia, Investimenti, Entrate, Rimborsi, Trasferimenti.
 
 ## Manutenzione
 
@@ -230,7 +252,7 @@ Tasse e burocrazia, Investimenti, Entrate, Rimborsi, Trasferimenti.
 | `finance-ledger repair` | righe con bucket e categoria incoerenti, e prelievi contanti da mostrare come `Contanti` |
 | `finance-ledger check` | i due livelli di riconciliazione, estratto e archivio |
 
-Categorie, incluse quelle nuove: Spesa, Bar e ristoranti, Trasporti, Casa e bollette,
+Categorie valide: Spesa, Bar e ristoranti, Trasporti, Casa e bollette,
 Salute, Shopping, Abbigliamento, Casa e arredamento, Elettronica, Abbonamenti, Viaggi,
 Svago, Aperitivi e serate, Smoking, Pagamenti a rate, Contanti, Regali,
 Tasse e burocrazia, Investimenti, Entrate, Rimborsi, Trasferimenti.
@@ -263,6 +285,7 @@ il comportamento e dillo all'utente.
 
 ```bash
 finance-ledger report              # rebuild the dashboard without importing
+finance-ledger report --month YYYY-MM   # only dashboard-YYYY-MM.html
 finance-ledger list                # statements imported, with reconcile status
 finance-ledger pending             # merchants to identify
 ```
