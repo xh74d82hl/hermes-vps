@@ -21,3 +21,7 @@ One line per item. Open work is in `TODO.md`. Counts only: this repo is public.
 - Public history rewritten without personal data and force-pushed; box and local clone follow it.
 - Gateway watch every five minutes (one message when it is out, one when it is back), monthly
   `restic check --read-data`, tests and shellcheck on GitHub, `approvals.mode: manual` on the box.
+- Third review: a monthly check that is killed no longer blocks the nightly backups (dead locks are
+  cleared first, read-only jobs ignore locks). The gateway watch sees a frozen gateway, sends one pair
+  of messages however unstable the link, and `doctor.sh` tells what the watch cannot. The monthly check
+  remembers its last good run. `approvals.mode` and the oldest restic that works (0.16) are documented.
