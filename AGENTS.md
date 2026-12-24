@@ -10,7 +10,7 @@ holds the install and operations scripts; the agent's data lives outside it, on 
 
 Open work lives in `TODO.md` (read it at session start, update it at session end).
 
-- VPS: SSH alias `agent`, logs in as the admin user, agent user `hermes` (no sudo, no docker).
+- VPS: SSH alias `agent` (logs in as the admin user), agent user `hermes` (no sudo, no docker).
 - Deployed copy of this repo: `/opt/hermes-vps` (git clone, pulls as the admin user).
 - Public repo: `github.com/xh74d82hl/hermes-vps`. Nothing personal goes in it.
 
@@ -31,17 +31,20 @@ Open work lives in `TODO.md` (read it at session start, update it at session end
 ## Access patterns
 
 ```bash
-# run something as the agent, with the right runtime dirs
-sudo -n -iu hermes env HOME=/home/hermes XDG_RUNTIME_DIR=/run/user/1001 \
-  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus bash -lc '<command>'
+# run something as the agent, with the right runtime dirs. The command goes in on stdin:
+# with `bash -lc '...'` the outer shell of `sudo -i` expands $variables first, to nothing
+echo '<command>' | sudo -n -iu hermes env HOME=/home/hermes XDG_RUNTIME_DIR=/run/user/1001 \
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus bash -l -s
 
 # the agent's python (has the Google libraries)
 /home/hermes/.local/bin/hermes-python
 
-# deploy a file to the clone without fighting ownership
-ssh agent "sudo -n tee /opt/hermes-vps/<path> >/dev/null" < <local path>
-ssh agent "sudo -n chown "$USER:$USER" /opt/hermes-vps/<path>"
+# deploy: push first (ask), then pull into the clone and run the matching installer
+ssh agent 'cd /opt/hermes-vps && git pull --ff-only'
+ssh agent 'sudo -n bash /opt/hermes-vps/scripts/install-<layer>.sh'   # or setup-backup.sh
 ```
+
+Never write into the clone by hand: a dirty clone stops the next pull.
 
 ## Where things live
 
@@ -65,15 +68,22 @@ ssh agent "sudo -n chown "$USER:$USER" /opt/hermes-vps/<path>"
 | When | What |
 |---|---|
 | 03:30 daily | restic backup to B2, heartbeat ping |
-| 07:00 daily | morning brief (mail, calendar, tasks) |
+| 07:00 daily | morning brief (mail, calendar, up to three actions) |
 | 07:15 daily | the same brief rewritten for voice, sent as a voice note |
-| 08:00 daily | resource guard: disk, memory, gateway, backup age, Google and bank consent expiry. Silent unless a threshold is crossed |
+| 08:00 daily | resource guard: disk, memory, gateway, backup age, Google login, bank consent expiry. Silent unless a threshold is crossed |
 | Sat 08:30 | bank sync (Enable Banking) into the ledger |
 | Mon 08:00 | finance: classify new merchants, then reconcile, review, report |
 | 1st of month 09:00 | recurring charges and category anomalies |
 | Sun 09:00 | health digest (doctor, cron, backups, resources, auth) |
 | quarterly, 1st 04:30 | restore drill |
-| on unit failure | Telegram alert with the last journal lines |
+| on failure of a system unit | Telegram alert with the last journal lines |
+
+- **Every scheduled service has a start timeout**, so a hang becomes a failure and alerts: backup 2 h, drill
+  30 min, guard, health and bank sync 10 min.
+- **The gateway has no failure alert**: it is a user service that systemd restarts, and the 08:00
+  guard reports it when it is down.
+- **A pending reboot** (unattended upgrades) shows up as a `WARN` in `doctor.sh`, so in the Sunday
+  digest too. It is not a failure: pick a quiet moment and reboot.
 
 ## Message formats and the metrics behind them
 
@@ -103,11 +113,12 @@ These are deliberate; reverting them has bitten us.
 | Source | Nature | Contains |
 |---|---|---|
 | statement PDF | a **snapshot** with a closing balance | transactions booked up to that day |
-| bank feed (PSD2) | the **flow**, weekly | later rows, card checks at 0 €, internal transfers with English names |
+| bank feed (PSD2) | the **flow**, weekly | later rows, internal transfers with English names. Card checks at 0 € are not stored |
 
 Period totals **legitimately differ** between the two. The referee is the **balance chain**:
 statement closing + later movements must equal the account balance. Never "fix" totals to make
-them match.
+them match. The deposit has no feed, so there is no balance to compare its chain with: `check`
+calls it "non verificabile".
 
 ### Schema
 
@@ -116,7 +127,7 @@ them match.
 | `fact_stmt` | statement rows, immutable |
 | `fact_feed` | bank rows, pending included |
 | `product_cover` | how far each product is covered by a statement |
-| `period` | `reconciled` 0/1 per month, basis (`saldo`), date |
+| `period` | `reconciled` 0/1 per month, basis (`saldo`), date. 1 only when a real balance and the in-period rows both hold; it goes back to 0 when they do not |
 | `txn` | **view** joining both: statement rows, plus feed rows that are after coverage or have no statement twin (matched one-to-one, so two identical purchases stay two) |
 | `txn_v1` | the old mixed table, kept as a safety net |
 | `merchant` | the only place a category lives; the view reads it from here |
@@ -125,7 +136,8 @@ them match.
 
 ```bash
 finance-ledger ingest <pdf>          # parse, reconcile the file, merge, rebuild dashboards
-finance-ledger report [--month]      # dashboard: dashboard.html + one page per month
+finance-ledger report                # dashboard.html + one page per month
+finance-ledger report --month 2026-10   # only that month, into dashboard-2026-10.html
 finance-ledger check                 # level 1 (file) and level 2 (archive/balance) per statement
 finance-ledger periods               # the per-month reconciled flag
 finance-ledger reconcile             # statement vs feed: pairs, leftovers, balance chain; writes the flag
@@ -142,6 +154,9 @@ finance-ledger account-label "Conto potenziato"
 finance-ledger detect <file>         # statement or generic document?
 ```
 
+Commands that read (`check`, `periods`, `pending`, `review`, `audit`, `list`, `insights`, `query`)
+do not write to the ledger.
+
 ### Classification policy
 
 - **Only with evidence**: name that states the trade, chain rule, ATECO code, or a web search.
@@ -150,7 +165,8 @@ finance-ledger detect <file>         # statement or generic document?
 - `Smoking` for tabaccheria/tabacchi/47.26 — it wins over the bar rule.
 - `Pagamenti a rate` for PayPal pay-in-3, Klarna, Scalapay: payment methods, not shops.
 - `Contanti` for cash withdrawals.
-- `Aperitivi e serate` for nights out and alcohol, distinct from `Bar e ristoranti` (lunches).
+- `Aperitivi e serate` for nights out and alcohol, distinct from `Bar e ristoranti` (lunches). The
+  category dates from 2026-11-09: older bar rows are still under `Bar e ristoranti`.
 - Chains are decided by name (Conad, Lidl, Eni, Trenitalia, Netflix, Zara, Ikea, Unieuro…).
 - Personal names behind Sumup cannot be resolved by any database: ask the user, once.
 
@@ -159,27 +175,40 @@ finance-ledger detect <file>         # statement or generic document?
 - Revolut PSD2 returns **no time of day and no merchant category**: 0 of 200 rows measured,
   `transaction_date` and `merchant_category_code` always null, `transaction_id` null too. Do
   not promise time-based rules.
-- The savings account is exposed as `SVGS` with the holder's name, no product label, and a
-  balance of 0.00. Its real balance is derived from the last statement closing plus later
-  movements, and the dashboard says `derivato`.
+- The bank exposes two accounts: `CACC` (the main account) and `SVGS`. `SVGS` is the **Pocket**,
+  not the deposit: its rows carry the same transaction UUIDs as the statement's Pocket rows, and
+  its zero balance is correct.
+- The deposit has no feed at all. Its balance is known only from the last statement closing: it is
+  shown as `fermo al <date>` and `check` never verifies it.
 - The statement parser understands Revolut's Italian layout only.
 - Scanned PDFs are not readable: OCR of a phone photo returns noise. Ask for a screenshot.
 
-### Current state (2026-11-09)
+### Current state
 
-Run `finance-ledger check` for the current figures.
-October and November pass the balance check; September is "non verificabile" because its PDF
-is gone. Bank consent expires **2027-04-22**; the guard warns 21 days before.
-Open: 31 merchants to classify (6 need the user's knowledge), and the `Aperitivi e serate`
-category is new, so old bar rows are not migrated yet.
+Run `finance-ledger check`, `finance-ledger periods` and `finance-ledger pending` as the agent.
+Open work is in `TODO.md`. No amounts here: this repo is public.
 
 ## How to resume with no context
 
-1. `cd /opt/hermes-vps && git pull`
+Steps 1-2 as the admin; steps 3-4 as the agent, because `/home/hermes` is `0700`.
+
+1. `cd /opt/hermes-vps && git pull --ff-only`
 2. `sudo -n bash scripts/doctor.sh` — the machine's own verdict.
-3. `finance-ledger check`, `finance-ledger periods`, `finance-ledger pending`, `finance-ledger review`
-4. Read `~/.hermes/skills/productivity/finance/SKILL.md` and `~/.hermes/finance/preferences.md`.
-5. Ask the user what changed since the date above; do not guess.
+3. The ledger, in one go:
+
+   ```bash
+   echo 'for c in check periods pending review; do echo "== $c"; finance-ledger $c; done' |
+     sudo -n -iu hermes env HOME=/home/hermes bash -l -s
+   ```
+
+4. The skill and the user's rules for money:
+
+   ```bash
+   echo 'cat ~/.hermes/skills/productivity/finance/SKILL.md ~/.hermes/finance/preferences.md' |
+     sudo -n -iu hermes env HOME=/home/hermes bash -l -s
+   ```
+
+5. Ask the user what changed since the `Updated:` date in `TODO.md`; do not guess.
 
 ## Conventions in this repo
 
@@ -188,11 +217,14 @@ category is new, so old bar rows are not migrated yet.
 - Systemd units go in `systemd/`, timers enabled by the installer, failures wired to
   `hermes-alert@%n.service`.
 - **Edit the repo, then run the installer; never edit `/usr/local/sbin/hermes-*`
-  or `/etc/systemd/system/hermes-*` on the box.** `sudo make verify` compares the
-  installed files with what this repo would install (verbatim scripts and units by
-  sha256, `hermes-backup` by rendering it into a temp dir) and exits 1 on drift.
+  or `/etc/systemd/system/hermes-*` on the box.**
+  `sudo bash /opt/hermes-vps/scripts/verify-deploy.sh` compares every file the installers
+  write with what this repo would install, and exits 1 on drift. (`make verify` is the
+  same check, but the server has no `make`.)
+- An installer refuses to overwrite a skill that was edited on the box. Bring the edit into
+  the repo, or re-run it with `sudo env FORCE=1 bash …` to discard it.
 - `setup-backup.sh` expands `BACKUP_EXTRA_PATHS` when it writes
   `/usr/local/sbin/hermes-backup`: after editing `vars.env`, re-run the script or
-  `make verify` will report drift.
+  `verify-deploy.sh` will report drift.
 - Comments explain **why**, one line. The code shows what.
 - The public repo carries no names, IBANs, merchant lists or data files.

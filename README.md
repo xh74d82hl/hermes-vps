@@ -21,22 +21,23 @@ Ubuntu 22.04+; the scripts only use `apt`, `systemd` and user services.
 | Voice out | Microsoft Edge neural voices (free, no key) — available on demand and to scheduled jobs |
 | Schedule | A 07:00 daily brief (unread mail + today's calendar) delivered to Telegram |
 | Backups | Optional nightly encrypted [restic](https://restic.net) backup to Backblaze B2 or any S3-compatible bucket |
-| Alerts | Telegram message when a unit fails, via a dedicated bot (no gateway dependency) |
+| Alerts | Telegram message when a system unit fails (backup, bank sync, checks), via a dedicated bot. The gateway is a user service that systemd restarts, with no alert of its own: the 08:00 guard reports it when it is down |
 | Reminders | "Ricordami di…" → Google Calendar event or Task + a Telegram message at the right minute |
 | Statements | Bank statement PDF in chat → ledger reconciled against the saldo, categories, dashboard |
 ### What runs on its own
 
 | When | What | Needs |
 |---|---|---|
-| 07:00 daily | morning brief (mail, calendar, tasks) | Google auth |
+| 07:00 daily | morning brief (mail, calendar, up to three actions) | Google auth |
 | 07:15 daily | the same brief as a Telegram voice note | edge-tts |
-| 08:00 daily | resource guard: disk, memory, gateway, backup age, Google token age. Silent unless a threshold is crossed | none |
+| 08:00 daily | resource guard: disk, memory, gateway, backup age, Google login, bank consent expiry. Silent unless a threshold is crossed | none |
+| Monday 08:00 | finance: classify new merchants, then reconcile, review, report | a search key (optional) |
 | 09:00 on the 1st | recurring charges and category anomalies from the ledger | none |
 | Saturday 08:30 | bank sync via Enable Banking: transactions into the ledger, balances refreshed | Revolut consent (renews every ~6 months) |
 | Sunday 09:00 | weekly health digest: doctor, cron, backups, resources, auth | none |
 | quarterly, 1st at 04:30 | restore drill: restore the newest snapshot and verify it | restic |
 | 03:30 daily | encrypted restic backup + heartbeat ping | restic, B2 |
-| on failure | Telegram alert with the last journal lines | systemd |
+| on failure of a system unit | Telegram alert with the last journal lines | systemd |
 
 
 ## What it costs
@@ -62,7 +63,7 @@ Ubuntu 22.04+; the scripts only use `apt`, `systemd` and user services.
 
 ```bash
 cp vars.example.env vars.env   # set ADMIN_USER, ADMIN_SSH_PUBKEY, AGENT_USER, TIMEZONE
-rsync -a --exclude .git --exclude vars.env ./ root@<IP>:/opt/hermes-vps/
+rsync -a --exclude .git ./ root@<IP>:/opt/hermes-vps/
 ssh root@<IP> 'cd /opt/hermes-vps && ./bootstrap.sh'
 
 # in a NEW terminal — must work before you continue:
@@ -70,6 +71,9 @@ ssh <ADMIN_USER>@<IP>
 sudo /opt/hermes-vps/scripts/harden-ssh.sh
 sudo /opt/hermes-vps/scripts/install-hermes.sh
 ```
+
+Keep `AGENT_USER=hermes` and the path `/opt/hermes-vps`: `resource-guard.sh`, `health-digest.sh`,
+`notify.sh` and `hermes-bank-sync.service` have them written in.
 
 Then follow **[SETUP.md](SETUP.md)** step by step: Hermes setup, Telegram, model, Google,
 voice, the 07:00 job and backups. **[TROUBLESHOOTING.md](TROUBLESHOOTING.md)** collects the
@@ -91,13 +95,19 @@ scripts/install-reminders.sh  reminders that fire without the model + Calendar/T
 scripts/install-finance.sh    statement PDFs -> reconciled ledger + dashboard (Telegram upload)
 scripts/install-ops.sh        weekly health digest, daily resource guard, quarterly restore drill
 scripts/doctor.sh         read-only health check of the whole box
-systemd/                  backup service + timer
+scripts/verify-deploy.sh  installed files against this repo, exit 1 on drift
+skills/                   the skills the installers copy: finance, intake, reminders, voice-brief
+systemd/                  services + timers: backup, bank sync, guard, health, drill; alert template
 examples/                 config snippets, venv wrapper, morning-brief prompt
+tests/                    unit tests for the scripts (no root, no server)
+Makefile                  `make test`; `make verify` = verify-deploy.sh, where make is installed
 backup.example.env        template for /etc/hermes-backup.env
 alert.example.env         template for /etc/hermes-alert.env (alert bot credentials)
 SETUP.md                  the step-by-step walkthrough
 TROUBLESHOOTING.md        gotchas, symptoms, fixes
 RESTORE.md                recovering the agent after the box dies
+AGENTS.md                 operating guide for whoever touches the running server
+TODO.md                   open work
 ```
 
 ## Security model
@@ -105,8 +115,9 @@ RESTORE.md                recovering the agent after the box dies
 - SSH: keys only, no root, no passwords, `AllowUsers` limited to the admin, fail2ban on.
 - The agent user is unprivileged: no sudo, no SSH login, not in the `docker` group
   (that group is root-equivalent).
-- Secrets live only in `/home/<AGENT_USER>/.hermes/.env` and `/etc/hermes-backup.env`,
-  both `0600`, never in this repo. `vars.example.env` holds a **public** key by design.
+- Secrets live only in `/home/<AGENT_USER>/.hermes/` (`.env`, `auth.json`, the Google JSON files,
+  `enablebanking/`) and in `/etc/hermes-backup.env` and `/etc/hermes-alert.env`, all `0600`, never in
+  this repo. `vars.example.env` holds a **public** key by design.
 - Destructive shell commands and outbound actions stay behind Hermes' approval flow.
 - `hermes send` can push a Telegram message without the model in the loop, which is what the
   scheduled jobs and any "alarm" use.
@@ -119,10 +130,10 @@ RESTORE.md                recovering the agent after the box dies
 
 ## Notes
 
-- Hermes updates itself; anything you patch inside `~/.hermes/hermes-agent/` will be overwritten
-  by an update. Keep local changes in `~/.hermes/skills/` or in this repo instead.
+- Hermes is updated by hand with `hermes update`, which overwrites anything you patch inside
+  `~/.hermes/hermes-agent/`. Keep local changes in `~/.hermes/skills/` or in this repo instead.
 - Verified on our box: bootstrap, harden-ssh, install-hermes, install-tectonic, Telegram gateway,
-  Google OAuth (read mail, write events), Groq STT, Edge TTS, cron delivery, `hermes send`.
-- Not verified here yet: the B2 backup run end-to-end (bucket credentials were not created).
+  Google OAuth (read mail, write events), Groq STT, Edge TTS, cron delivery, `hermes send`, the
+  nightly B2 backup (65 runs) and the restore drill (last on 2026-12-01).
 
 MIT licensed.

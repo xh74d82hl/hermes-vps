@@ -5,16 +5,26 @@
 # indentation exactly as below (two spaces per level).
 
 # ----------------------------------------------------------------------------- chat model
+# One primary and a list of fallbacks. The names are an example, not the only choice; every
+# provider needs a credential:  hermes auth list
 model:
-  default: "deepseek-v4.1-flash"
-  provider: "opencode-go"
-  base_url: "https://opencode.ai/zen/go/v1"
+  default: "gpt-6-luna"
+  provider: "openai-codex"
+  # base_url: "https://opencode.ai/zen/go/v1"   # with provider "opencode-go" as the primary
 
-# Used when the primary errors out / rate-limits. Cheapest sensible chain: strong model first,
-# free model as safety net (or the reverse if you prefer $0 over quality).
+# Used when the primary errors out / rate-limits, tried in order: strong model first, then the
+# free one, then a cheap one.
 fallback_providers:
   - provider: "opencode-go"
     model: "beam-free"
+  - provider: "opencode-go"
+    model: "deepseek-v4.1-flash"
+
+# ----------------------------------------------------------------------------- scheduled jobs
+# Without this, a scheduled message arrives with a header that contains the job name, and the name
+# of a reminder job contains its id.
+cron:
+  wrap_response: false
 
 # ----------------------------------------------------------------------------- speech -> text
 # Provider: groq (free tier, needs GROQ_API_KEY) | local (free, faster-whisper, uses CPU)

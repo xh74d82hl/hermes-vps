@@ -19,9 +19,9 @@ The gateway runs its **own** Python (`~/.hermes/tools/python-*/`), which is not 
 plain login shells. Skill scripts launched from a shell therefore pick the wrong interpreter.
 
 Fix: a wrapper that selects the venv which can import the dependency, and use it in the skill's
-commands — `install-voice.sh` and the Google skill scripts assume
-`~/.local/bin/hermes-python` exists. Copy `examples/hermes-python` to `~/.local/bin/hermes-python`
-and `chmod 755` it.
+commands — `hermes-remind` and the Google skill scripts assume `~/.local/bin/hermes-python` exists.
+`install-reminders.sh` installs it; by hand, copy `examples/hermes-python` to
+`~/.local/bin/hermes-python` and `chmod 755` it.
 
 Runtime packages for tools must be installed into the gateway interpreter:
 
@@ -88,6 +88,18 @@ Free tier has daily audio minutes and requests-per-minute caps. Wait, or switch 
 - `hermes cron runs <id>` → did it run, and with what result?
 - Cron posts through `hermes send`, so a wrong chat id looks like "no message", not an error.
 
+## The brief reports a Google error, but `hermes cron list` says ok
+
+The job ran and delivered, so for cron it is a success; the error is in the text. The model called
+the Google script with plain `python3`, which does not have the Google libraries.
+
+Fix: the prompt must name `~/.local/bin/hermes-python` in the command it wants
+(`examples/morning-brief.md`). Then check the login itself:
+
+```bash
+~/.local/bin/hermes-python ~/.hermes/skills/productivity/google-workspace/scripts/setup.py --check
+```
+
 ## A voice note sent while a reply is still being delivered gets a text answer
 
 Known quirk: queued follow-ups can bypass the auto-TTS branch. Harmless if voice replies are off
@@ -123,8 +135,8 @@ Only matters if you intended to use Nous Portal. With another provider they are 
 If `hermes update` was interrupted:
 
 ```bash
-ls -la ~/.hermes/.hermes-update-in-progress.lock   # inspect first
-rm ~/.hermes/.hermes-update-in-progress.lock       # only if no update is running
+ls -la ~/.hermes/.hermes-update-in-progress   # inspect first
+rm ~/.hermes/.hermes-update-in-progress       # only if no update is running
 ```
 
 ## Google stops working after ~7 days
@@ -139,6 +151,7 @@ Hermes updates overwrite its own source. Never patch it for permanent changes �
 
 ## Memory
 
-`hermes_cli.mem_trim … rss_kib=350000` lines are normal housekeeping on a 4 GB box. The gateway
-idles around 350–550 MB. If the OOM killer starts visiting, add swap (bootstrap already adds 2 GB)
-and drop `auto_tts` / browser toolsets.
+`hermes_cli.mem_trim … rss_kib=350000` lines are normal housekeeping on a 4 GB box. What the gateway
+normally uses, and how it is measured, is in AGENTS.md (*Message formats and the metrics behind
+them*). If the OOM killer starts visiting, add swap (bootstrap already adds 2 GB) and drop
+`auto_tts` / browser toolsets.
