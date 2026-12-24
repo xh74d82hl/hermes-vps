@@ -6,6 +6,8 @@ OnFailure=hermes-alert@%n.service
 
 [Service]
 Type=oneshot
+# oneshot has no start timeout by default: a hang would never fail, so never alert.
+TimeoutStartSec=10m
 User=hermes
 Environment=HOME=/home/hermes
 ExecStart=/usr/local/bin/finance-ledger bank-sync --days 21
