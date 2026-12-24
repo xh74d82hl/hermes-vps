@@ -352,8 +352,8 @@ too, which is how we got doubled voice+text replies.
 Any job or script can push a voice note, independent of chat mode:
 
 ```bash
-P=~/.hermes/tools/python-*/bin/python3
-$P -m edge_tts --voice it-IT-ElsaNeural --text "Buongiorno." --write-media /tmp/a.mp3
+P="$(printf '%s\n' ~/.hermes/tools/python-*/bin/python3 | sort -V | tail -n 1)"   # the newest
+"$P" -m edge_tts --voice it-IT-ElsaNeural --text "Buongiorno." --write-media /tmp/a.mp3
 ffmpeg -y -loglevel error -i /tmp/a.mp3 -c:a libopus -b:a 48k /tmp/a.ogg
 hermes send -t telegram:<CHAT_ID> "MEDIA:/tmp/a.ogg"
 ```
