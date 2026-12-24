@@ -12,13 +12,6 @@ Updated: 2026-12-24.
       folder in `/root` on the box, and the `*.pre-*-20261224` copies of `config.yaml` and
       `cron/jobs.json` in `~/.hermes`. The copy holds credentials.
 
-## In progress: four extras (approved 2026-12-24)
-
-- [ ] Alert within minutes when the gateway is down or cut off from Telegram, and once when it is back.
-- [ ] Monthly `restic check` that reads the stored data, with an alert when it fails.
-- [ ] GitHub Actions: `make test` and shellcheck on every push.
-- [ ] `approvals.mode: manual` on the box: the owner confirms risky commands, not a model.
-
 ## Finance
 
 - [ ] Classify the pending merchants (83 on 2026-12-24, 99 of 378 purchases). Some can be settled
