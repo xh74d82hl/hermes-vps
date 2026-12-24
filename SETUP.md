@@ -84,18 +84,34 @@ ls -l ~/.hermes/.env ~/.hermes/auth.json   # -rw-------
 
 ## 3. Chat model
 
-`hermes setup` writes a `model:` block into `~/.hermes/config.yaml`. The shape we use:
+`hermes setup` writes a `model:` block into `~/.hermes/config.yaml`. The shape is one primary and a
+list of fallbacks, tried in order. Ours, as an example rather than the only choice:
 
 ```yaml
 model:
-  default: "deepseek-v4.1-flash"
-  provider: "opencode-go"
-  base_url: "https://opencode.ai/zen/go/v1"
+  default: "gpt-6-luna"
+  provider: "openai-codex"
 
 fallback_providers:
   - provider: "opencode-go"
     model: "beam-free"
+  - provider: "opencode-go"
+    model: "deepseek-v4.1-flash"
 ```
+
+Every provider in the chain needs its own credential: `hermes auth list` shows which ones have it.
+With `opencode-go` as the primary, the `model:` block also carries
+`base_url: "https://opencode.ai/zen/go/v1"`.
+
+One more setting in the same file, before you schedule anything:
+
+```yaml
+cron:
+  wrap_response: false
+```
+
+Otherwise every scheduled message arrives with a header that contains the job name, and the name of
+a reminder job contains its id.
 
 Notes that cost us time:
 
