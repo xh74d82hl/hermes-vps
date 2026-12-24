@@ -46,6 +46,23 @@ except sqlite3.Error as exc:
     raise SystemExit(1)
 """
 
+# The start of every restic stub. It notes the call, refuses what no script may ask for, and is
+# locked while the file dead-lock exists, as the real one after a `restic check` that was killed.
+RESTIC = r"""#!/bin/bash
+printf '%s\n' "$*" >> "$LOG/restic"
+case "$* " in *"--remove-all "*|"forget "*|"prune "*|"backup "*"--no-lock "*|"check "*"--no-lock "*)
+  echo "refused by the stub: $*" >&2; exit 99 ;;
+esac
+if [ "$1" = version ]; then echo "restic ${RESTIC_VERSION:-0.18.0} compiled with go1.24.4 on linux/arm64"; exit; fi
+if [ "$1" = unlock ]; then
+  [ "${UNLOCK_RC:-0}" != 0 ] || rm -f "$ROOT/dead-lock"
+  exit "${UNLOCK_RC:-0}"
+fi
+case "$* " in *"--no-lock "*) ;; *)
+  [ ! -e "$ROOT/dead-lock" ] || { echo "Fatal: repository is already locked" >&2; exit 11; } ;;
+esac
+"""
+
 # Host figures. A test moves one of them through the environment; the other columns hold
 # different values, so a script that reads the wrong one is noticed.
 HOST = {
@@ -56,8 +73,7 @@ echo "/dev/x 99 99 9G ${T_DISK:-10}% /"
     "free": r"""#!/bin/bash
 echo "Mem: 8000 7900 100 90 80 ${T_MEM:-4000}"
 """,
-    "restic": r"""#!/bin/bash
-echo "[{\"time\": \"${T_SNAPSHOT:-$(date -Is)}\"}]"
+    "restic": RESTIC + r"""echo "[{\"time\": \"${T_SNAPSHOT:-$(date -Is)}\"}]"
 """,
 }
 

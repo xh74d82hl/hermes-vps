@@ -20,6 +20,13 @@ job() { # name of a timer and its service, installer
     && ok "$1.timer enabled" || warn "$1.timer not enabled (run scripts/$2)"
   systemctl is-failed --quiet "$1.service" 2>/dev/null && bad "last $1 run failed"
 }
+days_since() { # file, field with a past time in seconds: whole days since then; fails when there is none
+  local since now
+  now="$(date +%s)"
+  since="$(awk -v field="$2" 'NR == 1 { print $field }' "$1" 2>/dev/null)"
+  case "$since" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$since" -le "$now" ] && echo $(( (now - since) / 86400 ))
+}
 
 as_agent() { sudo -iu "$AGENT_USER" env HOME="$AGENT_HOME" XDG_RUNTIME_DIR="/run/user/$AGENT_UID" PATH="$AGENT_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" bash -lc "$*"; }
 
@@ -115,6 +122,12 @@ else
 fi
 as_agent 'hermes config check 2>&1 | grep -E "Config version" ' | sed 's/^/  /'
 job hermes-gateway-watch install-ops.sh
+# The watch tells an outage once, and never that it cannot read the file: say here what lasts.
+WATCH="/var/lib/hermes-gateway-watch"
+DAYS="$(days_since "$WATCH/outage" 2)" && [ "$DAYS" -ge 1 ] \
+  && warn "gateway stopped or cut off from Telegram for $DAYS day(s)"
+DAYS="$(days_since "$WATCH/unreadable" 1)" && [ "$DAYS" -ge 1 ] \
+  && warn "gateway_state.json unreadable for $DAYS day(s): the gateway watch cannot see Telegram"
 
 head_ "Secrets permissions"
 mapfile -d '' -t BANK_FILES < <(find "$AGENT_HOME/.hermes/enablebanking" -type f -print0 2>/dev/null)
@@ -221,7 +234,7 @@ case "$TIMERS" in *hermes-backup.timer*)  # with .timer: hermes-backup-check is 
   if [ -f /etc/hermes-backup.env ] && command -v restic >/dev/null 2>&1; then
     AGE_H="$(
       set -a; . /etc/hermes-backup.env; set +a
-      HOME=/root restic snapshots --latest 1 --json 2>/dev/null | python3 -c '
+      HOME=/root restic snapshots --no-lock --latest 1 --json 2>/dev/null | python3 -c '
 import sys, json, datetime
 try:
     snaps = json.load(sys.stdin)
@@ -240,6 +253,10 @@ print(int((datetime.datetime.now(datetime.timezone.utc) - t).total_seconds() // 
     esac
   fi
   job hermes-backup-check install-ops.sh
+  if ! DAYS="$(days_since /var/lib/hermes-backup-check/last-good 1)"; then
+    warn "whole repository never verified (run: systemctl start hermes-backup-check.service)"
+  elif [ "$DAYS" -ge 35 ]; then warn "whole repository last verified $DAYS day(s) ago (expected every month)"
+  else ok "whole repository verified $DAYS day(s) ago"; fi
 ;;
   *) warn "no backup timer (run scripts/setup-backup.sh)" ;;
 esac

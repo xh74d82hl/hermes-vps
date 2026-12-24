@@ -22,7 +22,9 @@ and the heartbeat URL. Never pass it through a chat or an agent session.
 
 ## On a fresh VPS
 
-As root on the new box, get the repo as a **git clone** (later updates arrive with `git pull`):
+As root on the new box, get the repo as a **git clone** (later updates arrive with `git pull`). On Debian
+12 and Ubuntu 22.04 the packaged restic is too old for `setup-backup.sh`, which needs 0.16: take one from
+[restic's own releases](https://github.com/restic/restic/releases).
 
 ```bash
 ssh root@<IP>
@@ -240,6 +242,13 @@ sudo systemctl start hermes-backup-check.service; echo $?         # 0 = sound
 sudo journalctl -u hermes-backup-check.service -n 30 --no-pager   # otherwise, what restic said
 sudo systemctl list-timers 'hermes-backup*'
 ```
+
+A check stopped by its time limit (1 h) fails too, and says how far it got. The time of the last good one
+is in `/var/lib/hermes-backup-check/last-good`: `doctor.sh` warns when it is 35 days old.
+
+If a command here says that the repository is already locked and no backup or check is running, a killed
+one left its lock: `restic unlock` removes it, and only locks that are dead. The nightly backup does the
+same by itself.
 
 If it names damaged packs, delete nothing by hand: restic prints the repair commands and the guide to
 read before running them.

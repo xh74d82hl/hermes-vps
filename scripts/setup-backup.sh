@@ -11,6 +11,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # actually installed without touching anything.
 DESTDIR="${DESTDIR:-}"
 if [ -z "$DESTDIR" ]; then
+  # The backup and the monthly check wait for each other with --retry-lock, new in 0.16.
+  FOUND="$(restic version 2>/dev/null | awk 'NR == 1 { print $2 }' || true)"
+  if [ "$(printf '0.16\n%s\n' "${FOUND:-0}" | sort -V | head -n 1)" != 0.16 ]; then
+    echo "restic 0.16 or later is needed, found ${FOUND:-none}. Nothing was changed." >&2
+    echo "Install a newer one from https://github.com/restic/restic/releases and run this again." >&2
+    exit 1
+  fi
   chmod 600 /etc/hermes-backup.env
 fi
 OUT="$DESTDIR/usr/local/sbin/hermes-backup"
@@ -92,6 +99,9 @@ for d in ${BACKUP_EXTRA_PATHS:-}; do
   elif [ "\$(realpath -s -- "\$d")" != "\$JOBS" ]; then extra+=("\$d"); fi
 done
 # The monthly check locks the repository: wait for it instead of losing the night.
+# A monthly check that was killed leaves its lock, which would block this run and every later one.
+# Without options this removes only locks whose process is gone. If it fails, the backup says why.
+restic unlock >/dev/null 2>&1 || true
 if restic backup --retry-lock 30m \${RESTIC_EXTRA_ARGS:-} --tag hermes \\
   --exclude "\$SRC/hermes-agent" --exclude "\$SRC/tools" --exclude "\$SRC/installs" \\
   --exclude "\$SRC/logs" --exclude "\$SRC/cache" --exclude "\$SRC/image_cache" \\
@@ -128,7 +138,7 @@ fi
 
 systemctl daemon-reload
 set -a; . /etc/hermes-backup.env; set +a
-restic snapshots >/dev/null 2>&1 || restic init
+restic snapshots --no-lock >/dev/null 2>&1 || restic init
 systemctl enable --now hermes-backup.timer
 echo "Test now: sudo systemctl start hermes-backup.service && sudo bash -c 'set -a; . /etc/hermes-backup.env; set +a; restic snapshots'"
 echo "SAVE RESTIC_PASSWORD in your password manager: without it the backup is unrecoverable."

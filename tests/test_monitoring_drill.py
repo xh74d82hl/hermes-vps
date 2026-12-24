@@ -9,14 +9,14 @@ import time
 import unittest
 from pathlib import Path
 
+from monitoring import sandbox
 from monitoring.sandbox import Sandbox
 
 # "restore latest --target DIR": copies the fixture snapshot, and notes the mode of DIR.
-RESTIC = """#!/bin/bash
-[ "$1" = restore ] || exit 0
+RESTIC = sandbox.RESTIC + """[ "$1" = restore ] || exit 0
 stat -c %a "$4" > "$LOG/target-mode"
 cp -r "$ROOT/snapshot/." "$4"
-echo restored > "$LOG/restic"
+echo restored > "$LOG/restored"
 [ -z "${RESTIC_SLEEP:-}" ] || sleep "$RESTIC_SLEEP"
 """
 
@@ -62,6 +62,10 @@ class DrillTest(unittest.TestCase):
         self.assertIn("Drill di ripristino ok", run.stdout)
         self.assertEqual(self.box.log("target-mode").strip(), "700")
 
+    def test_a_dead_lock_does_not_stop_it(self):
+        (self.box.root / "dead-lock").touch()
+        self.assertEqual(self.drill().returncode, 0)
+
     def test_corrupt_dump_other_than_state(self):
         dump = self.dumps / "finance_finance.db.dump"
         data = bytearray(dump.read_bytes())
@@ -106,7 +110,7 @@ class DrillTest(unittest.TestCase):
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 start_new_session=True)
         for _ in range(100):
-            if self.box.log("restic"):
+            if self.box.log("restored"):
                 break
             time.sleep(0.05)
         self.assertTrue(list((self.box.root / "tmp").iterdir()))

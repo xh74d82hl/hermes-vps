@@ -14,5 +14,8 @@ StateDirectoryMode=0700
 # systemd and sudo would log every start.
 SyslogLevel=warning
 LogLevelMax=warning
+# Part of it runs as the agent: that part must neither choose its log level nor eat the memory.
+SyslogLevelPrefix=no
+MemoryMax=128M
 ExecStart=/usr/local/sbin/hermes-gateway-watch
 Nice=10

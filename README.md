@@ -5,7 +5,9 @@ you talk to on Telegram. Built for one tenant per box: a second VPS for family o
 personality is the same repo with a different `vars.env`.
 
 Tested on **Debian 13** (2 vCPU / 3.8 GB RAM / 50 GB disk). It should also work on Debian 12 and
-Ubuntu 22.04+; the scripts only use `apt`, `systemd` and user services.
+Ubuntu 22.04+; the scripts only use `apt`, `systemd` and user services. The backup layer needs restic
+0.16 or later: Debian 13 and Ubuntu 24.04 have it, Debian 12 (0.14) and Ubuntu 22.04 (0.12) need one
+from [restic's own releases](https://github.com/restic/restic/releases).
 
 ## What you get
 
@@ -28,7 +30,7 @@ Ubuntu 22.04+; the scripts only use `apt`, `systemd` and user services.
 
 | When | What | Needs |
 |---|---|---|
-| every 5 minutes | gateway watch: one message when the gateway is stopped or cut off from Telegram, one when it is back | none |
+| every 5 minutes | gateway watch: one message when the gateway is stopped, frozen or cut off from Telegram, one when it is back | none |
 | 07:00 daily | morning brief (mail, calendar, up to three actions) | Google auth |
 | 07:15 daily | the same brief as a Telegram voice note | edge-tts |
 | 08:00 daily | resource guard: disk, memory, gateway, backup age, Google login, bank consent expiry. Silent unless a threshold is crossed | none |
@@ -124,7 +126,8 @@ BACKLOG.md                closed work, one line per item under dated headings
 - Secrets live only in `/home/<AGENT_USER>/.hermes/` (`.env`, `auth.json`, the Google JSON files,
   `enablebanking/`) and in `/etc/hermes-backup.env` and `/etc/hermes-alert.env`, all `0600`, never in
   this repo. `vars.example.env` holds a **public** key by design.
-- Destructive shell commands and outbound actions stay behind Hermes' approval flow.
+- Destructive shell commands and outbound actions stay behind Hermes' approval flow. With
+  `approvals.mode: manual` (SETUP.md §4) you confirm the risky ones in chat; by default a model decides.
 - `hermes send` can push a Telegram message without the model in the loop, which is what the
   scheduled jobs and any "alarm" use.
 

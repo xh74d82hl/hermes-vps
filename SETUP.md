@@ -173,6 +173,19 @@ hermes pairing approve telegram <code>
 hermes send -t telegram:<CHAT_ID> "delivery test $(date '+%H:%M')"
 ```
 
+6. Decide who approves risky commands. By default (`smart`) a model does, and asks you only when in
+   doubt. To confirm each one yourself in chat, add this to `~/.hermes/config.yaml` (also in
+   `examples/config.snippets.yaml`):
+
+```yaml
+approvals:
+  mode: manual
+```
+
+   Answer **once** rather than **always**: "always" on an inline script also allows later ones, which
+   you have not read. Scheduled jobs are not affected: nobody is there to answer, so they follow
+   `cron_mode`, which is `deny` by default.
+
 ---
 
 ## 5. Gmail + Calendar (~20 min, optional)
@@ -485,6 +498,10 @@ Notes:
 Restic, client-side encrypted, to Backblaze B2 or any S3-compatible bucket (Hetzner, Wasabi,
 Cloudflare R2, MinIO, real AWS S3).
 
+It needs restic 0.16 or later (`restic version`); `setup-backup.sh` stops before writing anything if it
+is older. Debian 13 and Ubuntu 24.04 have it. On Debian 12 and Ubuntu 22.04 install one from
+[restic's own releases](https://github.com/restic/restic/releases).
+
 1. Create a **private** bucket and an application key limited to that bucket (read/write;
    delete permission optional).
 2. On the VPS:
@@ -695,8 +712,8 @@ main bot being reconfigured or revoked.
    just the script.
 
 What this covers: a failed system unit, with the last 8 journal lines, deduplicated to one message
-per unit per 5 minutes (per 6 hours for the gateway watch, which runs every 5 minutes). What it does
-not cover: the gateway, a user service, which has the watch below; and the VPS being dead, or the
+per unit per 5 minutes (for the gateway watch, which runs every 5 minutes, one per fault per 6 hours).
+What it does not cover: the gateway, a user service, which has the watch below; and the VPS being dead, or the
 timer never firing — for that, have the backup ping an external heartbeat service on success and
 alert on silence.
 
@@ -708,12 +725,20 @@ sudo bash /opt/hermes-vps/scripts/install-ops.sh
 ```
 
 The gateway watch writes to the agent's own chat: one message when the gateway is stopped, or running
-but cut off from Telegram, for two checks in a row, and one when it is back. To see both, stop the
-gateway, wait for the message (up to ten minutes), then start it again:
+but frozen or cut off from Telegram, for two checks in a row, and one when it has been back for two. To
+see both, stop the gateway, wait for the message (up to ten minutes), then start it again and wait as
+long:
 
 ```bash
 sudo -iu <AGENT_USER> env XDG_RUNTIME_DIR=/run/user/$(id -u <AGENT_USER>) systemctl --user stop hermes-gateway
 sudo -iu <AGENT_USER> env XDG_RUNTIME_DIR=/run/user/$(id -u <AGENT_USER>) systemctl --user start hermes-gateway
+```
+
+Where backups are configured, run the full check once now: until the first good one, `doctor.sh` warns
+that the repository was never verified.
+
+```bash
+sudo systemctl start hermes-backup-check.service
 ```
 
 ## 12. Final checklist

@@ -46,6 +46,33 @@ class AlertTest(unittest.TestCase):
                     self.assertEqual(self.box.run(self.script, unit).returncode, 0)
                     self.assertEqual(self.box.log("curl").count("sendMessage"), sent)
 
+    def alerts(self, unit, *statuses, **env):
+        """How many alerts leave for these failures in a row; systemd passes the exit status."""
+        (self.box.root / "log/curl").unlink(missing_ok=True)
+        for status in statuses:
+            run = self.box.run(self.script, unit, MONITOR_EXIT_STATUS=status, **env)
+            self.assertEqual(run.returncode, 0, run.stderr)
+        return self.box.log("curl").count("sendMessage")
+
+    def test_another_fault_of_the_gateway_watch_gets_through(self):
+        watch = "hermes-gateway-watch.service"
+        self.assertEqual(self.alerts(watch, "1", "1", "3"), 2)
+        self.assertEqual(self.alerts(watch, *["1", "3"] * 4), 0)  # alternating is not news
+        self.assertEqual(self.alerts(watch, "TERM"), 1)
+        self.assertEqual(len(list((self.box.root / "run").glob("hermes-alert.*"))), 3)
+
+    def test_other_units_have_one_window_whatever_the_fault(self):
+        self.assertEqual(self.alerts(UNIT, "1", "3", "TERM"), 1)
+
+    def test_a_stamp_in_the_future_silences_nothing(self):
+        for unit in (UNIT, "hermes-gateway-watch.service"):
+            with self.subTest(unit):
+                self.alerts(unit, "1")
+                for stamp in (self.box.root / "run").glob(f"hermes-alert.{unit}*"):
+                    stamp.write_text(f"{int(time.time()) + 86400}\n")
+                self.assertEqual(self.alerts(unit, "1"), 1)
+                self.assertEqual(self.alerts(unit, "1"), 0)
+
     def test_send_is_retried(self):
         self.box.run(self.script, UNIT)
         self.assertIn("--retry 3 --retry-all-errors", self.box.log("curl"))

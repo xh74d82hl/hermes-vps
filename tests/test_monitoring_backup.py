@@ -9,12 +9,11 @@ import time
 import unittest
 from pathlib import Path
 
+from monitoring import sandbox
 from monitoring.sandbox import Sandbox
 
 HEARTBEAT = "https://heartbeat.invalid/x"
-RESTIC = """#!/bin/bash
-printf '%s\\n' "$*" >> "$LOG/restic"
-[ -z "${RESTIC_SLEEP:-}" ] || sleep "$RESTIC_SLEEP"
+RESTIC = sandbox.RESTIC + """[ -z "${RESTIC_SLEEP:-}" ] || sleep "$RESTIC_SLEEP"
 exit "${RESTIC_RC:-0}"
 """
 
@@ -54,14 +53,17 @@ class BackupTest(unittest.TestCase):
         make_db(self.box.hermes / "state.db")
         make_db(self.box.hermes / "finance/finance.db")
 
-    def generate(self, extra: str = "") -> Path:
-        """Render through the same DESTDIR contract verify-deploy.sh uses."""
+    def setup_script(self, extra: str = "") -> Path:
         setup = self.box.script("setup-backup.sh")
         self.box.write("opt/hermes-vps/vars.env", f'AGENT_USER=hermes\nBACKUP_EXTRA_PATHS="{extra}"\n')
         for unit in ("hermes-backup.service", "hermes-backup.timer"):
             self.box.write(f"opt/hermes-vps/systemd/{unit}", "")
+        return setup
+
+    def generate(self, extra: str = "") -> Path:
+        """Render through the same DESTDIR contract verify-deploy.sh uses."""
         dest = self.box.root / "dest"
-        run = self.box.run(setup, DESTDIR=str(dest))
+        run = self.box.run(self.setup_script(extra), DESTDIR=str(dest))
         self.assertEqual(run.returncode, 0, run.stderr)
         out = dest / "usr/local/sbin/hermes-backup"
         self.assertEqual(out.stat().st_mode & 0o777, 0o700)
@@ -225,6 +227,24 @@ exit $rc
         jobs = f"{self.box.root}/home/hermes/jobs"
         self.assertFailedOnce(self.box.run(self.generate(jobs)), jobs)
 
+    def test_dead_lock_does_not_cost_the_night(self):
+        # A `restic check` that was killed leaves its lock, and it would block every later night.
+        (self.box.root / "dead-lock").touch()
+        run = self.box.run(self.generate())
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual([call.split()[0] for call in self.box.log("restic").splitlines()], ["unlock", "backup"])
+        self.assertNotIn("--remove-all", self.box.log("restic"))
+
+    def test_backup_goes_on_when_the_unlock_fails(self):
+        run = self.box.run(self.generate(), UNLOCK_RC="1")
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual(self.pings(), ["/start", ""])
+        self.assertEqual(self.box.log("restic").count("backup "), 1)
+
+    def test_backup_waits_for_the_monthly_check(self):
+        self.box.run(self.generate())
+        self.assertRegex(self.box.log("restic"), r"(?m)^backup --retry-lock 30m ")
+
     def test_restic_failure_is_reported_once(self):
         run = self.box.run(self.generate(), RESTIC_RC="3")
         self.assertFailedOnce(run, "restic")
@@ -278,7 +298,7 @@ exit $rc
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 start_new_session=True)
         for _ in range(100):
-            if self.box.log("restic"):
+            if "backup " in self.box.log("restic"):
                 break
             time.sleep(0.05)
         os.killpg(proc.pid, signal.SIGTERM)  # systemd signals the whole cgroup
@@ -300,6 +320,60 @@ exit $rc
         run = self.box.run("-c", printed)
         self.assertEqual((run.returncode, run.stdout), (0, "listed\n"), printed + run.stderr)
         self.assertEqual(self.box.log("systemctl"), "start hermes-backup.service\n")
+
+    def install(self, **env):
+        """A real run, not a render, with its absolute paths inside the box."""
+        self.box.stub("systemctl", '#!/bin/bash\necho "$*" >> "$LOG/systemctl"\n')
+        setup = self.setup_script()
+        setup.write_text(setup.read_text().replace("$DESTDIR/", f"{self.box.root}/"))
+        return self.box.run(setup, **env)
+
+    def everything(self) -> dict:
+        logs = self.box.root / "log"
+        return {str(p): (p.stat().st_mode, p.is_file() and p.read_bytes())
+                for p in self.box.root.rglob("*") if logs not in p.parents and p != logs}
+
+    def assertRefused(self, found, **env):
+        self.install(RESTIC_VERSION="0.18.0")
+        (self.box.root / "usr/local/sbin/hermes-backup").write_text("the version before")
+        next((self.box.root / "etc").glob("hermes-backup*")).chmod(0o640)
+        (self.box.root / "log/systemctl").unlink()
+        before = self.everything()
+        run = self.install(**env)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(f"restic 0.16 or later is needed, found {found}", run.stderr)
+        self.assertEqual(self.everything(), before)
+        self.assertEqual(self.box.log("systemctl"), "")
+
+    def test_a_restic_without_retry_lock_is_refused_before_any_change(self):
+        for version in ("0.14.0", "0.12.1", "0.9.6"):
+            with self.subTest(version=version):
+                self.assertRefused(version, RESTIC_VERSION=version)
+
+    @unittest.skipIf(shutil.which("restic"), "the real restic is on the PATH")
+    def test_no_restic_is_refused_before_any_change(self):
+        stub = self.box.root / "bin/restic"
+        self.box.stub("restic", '#!/bin/bash\n[ -z "$NO_RESTIC" ] || exit 127\n' + RESTIC.split("\n", 1)[1])
+        self.assertRefused("none", NO_RESTIC="1")
+        stub.unlink()
+        self.assertEqual(self.install().returncode, 1)
+
+    def test_a_recent_restic_is_accepted(self):
+        for version in ("0.16.0", "0.16.4", "0.18.0", "0.18.0-dev (compiled manually)", "1.0.0"):
+            with self.subTest(version=version):
+                run = self.install(RESTIC_VERSION=version)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertTrue((self.box.root / "usr/local/sbin/hermes-backup").exists())
+
+    def test_a_locked_repository_is_not_taken_for_a_missing_one(self):
+        (self.box.root / "dead-lock").touch()
+        self.assertEqual(self.install().returncode, 0)
+        self.assertNotIn("init", self.box.log("restic"))
+
+    @unittest.skipIf(shutil.which("restic"), "the real restic is on the PATH")
+    def test_a_render_does_not_need_restic(self):
+        (self.box.root / "bin/restic").unlink()
+        self.generate()
 
     def test_reinstall_does_not_truncate_the_running_script(self):
         out = self.generate()

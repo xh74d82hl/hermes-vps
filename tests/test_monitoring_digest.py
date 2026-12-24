@@ -41,6 +41,10 @@ class DigestTest(unittest.TestCase):
         self.assertEqual(lines[0], "Salute Hermes: ok")
         self.assertIn("doctor: tutto ok", lines)
 
+    def test_a_dead_lock_does_not_hide_the_snapshots(self):
+        (self.box.root / "dead-lock").touch()
+        self.assertIn("backup: ultimo snapshot 0h fa", self.digest())
+
     def test_next_backup_and_next_full_check(self):
         lines = self.digest()
         self.assertIn("backup: prossimo giro Fri 2030-01-04 03:33:00", lines)
