@@ -117,8 +117,8 @@ These are deliberate; reverting them has bitten us.
 
 Period totals **legitimately differ** between the two. The referee is the **balance chain**:
 statement closing + later movements must equal the account balance. Never "fix" totals to make
-them match. A balance derived from that same chain proves nothing about it: `check` calls it
-"non verificabile".
+them match. The deposit has no feed, so there is no balance to compare its chain with: `check`
+calls it "non verificabile".
 
 ### Schema
 
@@ -175,9 +175,11 @@ do not write to the ledger.
 - Revolut PSD2 returns **no time of day and no merchant category**: 0 of 200 rows measured,
   `transaction_date` and `merchant_category_code` always null, `transaction_id` null too. Do
   not promise time-based rules.
-- The savings account is exposed as `SVGS` with the holder's name, no product label, and a
-  balance of 0.00. Its real balance is derived from the last statement closing plus later
-  movements, and the dashboard says `derivato`.
+- The bank exposes two accounts: `CACC` (the main account) and `SVGS`. `SVGS` is the **Pocket**,
+  not the deposit: its rows carry the same transaction UUIDs as the statement's Pocket rows, and
+  its zero balance is correct.
+- The deposit has no feed at all. Its balance is known only from the last statement closing: it is
+  shown as `fermo al <date>` and `check` never verifies it.
 - The statement parser understands Revolut's Italian layout only.
 - Scanned PDFs are not readable: OCR of a phone photo returns noise. Ask for a screenshot.
 
