@@ -129,6 +129,18 @@ DAYS="$(days_since "$WATCH/outage" 2)" && [ "$DAYS" -ge 1 ] \
 DAYS="$(days_since "$WATCH/unreadable" 1)" && [ "$DAYS" -ge 1 ] \
   && warn "gateway_state.json unreadable for $DAYS day(s): the gateway watch cannot see Telegram"
 
+head_ "Failure alerts"
+UNSENT="$(systemctl list-units --all --plain --no-legend 'hermes-alert@*' 2>/dev/null \
+  | awk '$3 == "activating" || $3 == "failed" { print $3, $1 }')"
+[ -n "$UNSENT" ] || ok "no alert waiting to leave"
+while read -r state unit; do
+  about="${unit#hermes-alert@}"; about="${about%.service}"
+  case "$state" in
+    activating) warn "alert about $about not delivered yet, systemd keeps trying" ;;
+    failed) warn "alert about $about never delivered (see: journalctl -u $unit)" ;;
+  esac
+done <<< "$UNSENT"
+
 head_ "Secrets permissions"
 mapfile -d '' -t BANK_FILES < <(find "$AGENT_HOME/.hermes/enablebanking" -type f -print0 2>/dev/null)
 for f in "$AGENT_HOME/.hermes/.env" "$AGENT_HOME/.hermes/auth.json" \

@@ -47,6 +47,7 @@ case "$*" in
   *is-active*) echo active ;;
   *fail2ban*) echo "${{F2B_TS-@{self.started}}}" ;;
   *list-timers*) echo "${{TIMERS-hermes-backup.timer}}" ;;
+  *list-units*hermes-alert@*) printf '%s' "${{ALERTS:-}}" ;;
 esac
 """
         box.stub("systemctl", systemctl)
@@ -236,6 +237,20 @@ esac
         out = self.doctor(DISABLED="hermes-gateway-watch.timer")
         self.assertIn("  WARN  hermes-gateway-watch.timer not enabled (run scripts/install-ops.sh)", out)
         self.assertOneFail("last hermes-gateway-watch run failed", FAILED="hermes-gateway-watch.service")
+
+    def test_alerts_that_did_not_leave(self):
+        def unit(name, state):
+            return f"hermes-alert@{name}.service loaded {state} Telegram alert for failed unit {name}\n"
+
+        delivered = unit("hermes-guard.service", "inactive dead")
+        self.assertIn("  OK    no alert waiting to leave", self.doctor(ALERTS=delivered))
+        out = self.doctor(ALERTS=delivered + unit("hermes-backup.service", "activating auto-restart")
+                          + unit("hermes-drill.service", "failed failed"))
+        self.assertIn("  WARN  alert about hermes-backup.service not delivered yet, systemd keeps trying", out)
+        self.assertIn("  WARN  alert about hermes-drill.service never delivered "
+                      "(see: journalctl -u hermes-alert@hermes-drill.service.service)", out)
+        self.assertNotIn("hermes-guard.service", out)
+        self.assertNotIn("no alert waiting", out)
 
     def test_outage_or_blindness_that_lasts(self):
         def ago(days):
