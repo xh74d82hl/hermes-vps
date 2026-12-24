@@ -106,8 +106,13 @@ confronto. Riportalo con queste parole, mai come saldo verificato:
 
 - sull'archivio intero: il file è stato importato prima che il riepilogo venisse salvato. Se il
   PDF esiste ancora, `finance-ledger backfill <pdf>` lo recupera;
-- su un prodotto, nelle note (`deposito: non verificabile, ...`): la banca non dà quel saldo, lo
-  abbiamo derivato noi dalla stessa catena, oppure è più vecchio degli ultimi movimenti.
+- su un prodotto, nelle note (`deposito: non verificabile, ...`): la banca non dà quel saldo,
+  oppure è più vecchio degli ultimi movimenti.
+
+Il **deposito** non ha un feed: la dashboard mostra la chiusura dell'ultimo estratto con "fermo
+al <data>". Riportalo con quella data, mai come saldo di oggi. Il conto che la banca chiama
+`SVGS` è il Pocket. `finance-ledger remap-savings` è una riparazione una tantum che lancia il
+proprietario dopo una copia del database: se `bank-sync` la chiede, dillo e fermati.
 
 After a successful import attach **two** files, each on its own line:
 
