@@ -2,6 +2,12 @@ Prepare my morning brief with the google-workspace skill. Gmail is read-only
 (gmail.readonly) and Calendar is read + create events — do not send, delete or
 archive anything, and do not create events unless I ask.
 
+Run every Google call, mail and calendar, exactly like this (see the skill for the
+subcommands):
+hermes-python ~/.hermes/skills/productivity/google-workspace/scripts/google_api.py ...
+Never use python or python3: they lack the Google libraries. If a call failed with another
+interpreter, retry it with hermes-python before reporting an error.
+
 1. MAIL — the last 24 hours, unread or clearly relevant. At most 6 bullets in the
    form: sender — subject — what it needs from me (one line). Skip newsletters and
    automated notifications unless they contain a deadline or a payment.
