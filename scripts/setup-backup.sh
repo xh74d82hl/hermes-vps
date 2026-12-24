@@ -36,6 +36,19 @@ trap 'exit 1' INT TERM
 SRC="/home/$AGENT_USER/.hermes"
 DUMP=/var/backups/hermes-dbs
 mkdir -p "\$DUMP"; chmod 700 "\$DUMP"
+# As the agent: opening a live database creates -wal and -shm files next to it, and root must not
+# write below a home whose paths the agent controls. Root only receives the finished copy.
+dump() { # database
+  sudo -u $AGENT_USER env HOME=/home/$AGENT_USER sh -c '
+    set -eu
+    umask 077
+    copy="\$(mktemp "\$HOME/.hermes-dump.XXXXXX")"
+    trap "rm -f \"\$copy\"" EXIT
+    trap "exit 1" INT TERM
+    sqlite3 "\$1" ".timeout 30000" ".backup \$copy" >&2
+    cat "\$copy"
+  ' sh "\$1"
+}
 # Consistent copies of live SQLite DBs (WAL-safe).
 # NOTE: the copy gets a .dump suffix on purpose — the *.db exclude below would otherwise
 # drop the dumps too, and you would back up the config but not the actual memory/state.
@@ -48,9 +61,9 @@ wait "\$!" || { scan=incomplete; failed+=("database scan"); }
 for db in "\${dbs[@]}"; do
   out="\$DUMP/\$(echo "\${db#\$SRC/}" | tr '/' '_').dump"
   known["\$out"]=1
-  # Wait for a writer to finish; chmod because dumps from older versions were 0644.
-  if sqlite3 "\$db" ".timeout 30000" ".backup '\$out'"; then chmod 600 "\$out"
-  else failed+=("database \${db#\$SRC/}"); fi
+  # Whole or not at all: a dump that fails tonight must not truncate the last good one.
+  if dump "\$db" > "\$out.part"; then mv -f "\$out.part" "\$out"
+  else rm -f "\$out.part"; failed+=("database \${db#\$SRC/}"); fi
 done
 # The agent's work folder is optional: unlike a listed path, its absence is not a failure.
 JOBS="/home/$AGENT_USER/jobs"
