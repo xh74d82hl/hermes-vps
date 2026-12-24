@@ -371,22 +371,7 @@ CREATE VIEW IF NOT EXISTS txn AS
          {CATEGORY_SQL},
          f.bucket, f.note, f.bank_status
   FROM fact_feed f
-  WHERE f.bucket <> 'duplicate'
-    AND (
-      f.date > COALESCE((SELECT covered_until FROM product_cover WHERE product = f.product),
-                        '0000-00-00')
-      -- inside the statement period the feed row counts only when the statement has fewer
-      -- identical rows than the feed does: two coffees on the same day stay two
-      OR (SELECT COUNT(*) FROM fact_stmt s
-          WHERE s.product = f.product AND s.bucket <> 'duplicate'
-            AND ABS(s.amount - f.amount) < 0.01
-            AND ABS(julianday(s.date) - julianday(f.date)) <= 2)
-         < (SELECT COUNT(*) FROM fact_feed g
-            WHERE g.product = f.product AND g.bucket <> 'duplicate'
-              AND ABS(g.amount - f.amount) < 0.01
-              AND ABS(julianday(g.date) - julianday(f.date)) <= 2
-              AND g.id <= f.id)
-    );
+  WHERE f.bucket <> 'duplicate' AND f.id NOT IN (SELECT feed_id FROM feed_match);
 """
 
 
@@ -395,12 +380,80 @@ def _is_table(conn: sqlite3.Connection, name: str) -> bool:
     return bool(row and row["type"] == "table")
 
 
+def pair_up(stmt: list, feed: list, days: int = 2) -> dict[str, str]:
+    """The copies among rows of one product and one amount, as {feed id: statement id}.
+
+    One to one: the most pairs, then the nearest dates, then the same name. Both sides are
+    walked in date order, because two pairs that cross are never better than uncrossed.
+    """
+    order = lambda r: (r["day"], r["merchant_key"] or "", r["id"])
+    feed = sorted(feed, key=order)
+    best = [(0, 0, 0, None)] * (len(feed) + 1)      # per feed rows seen: score, chain of pairs
+    for s in sorted(stmt, key=order):
+        row = best[:1]
+        for i, f in enumerate(feed):
+            options = [best[i + 1], row[i]]
+            apart = abs(s["day"] - f["day"])
+            if apart <= days:
+                n, near, named, pairs = best[i]
+                options.append((n + 1, near - apart, named + (s["merchant_key"] == f["merchant_key"]),
+                                ((f["id"], s["id"]), pairs)))
+            row.append(max(options, key=lambda o: o[:3]))
+        best = row
+    found, pairs = {}, best[-1][3]
+    while pairs:
+        (feed_id, stmt_id), pairs = pairs
+        found[feed_id] = stmt_id
+    return found
+
+
+def matches(conn: sqlite3.Connection) -> dict[str, str]:
+    """Which bank rows are copies of a statement row. The only place where it is decided."""
+    found = dict(conn.execute(
+        "SELECT f.id, s.id FROM fact_feed f JOIN fact_stmt s ON s.id=f.id AND s.product=f.product"
+        " WHERE f.bucket<>'duplicate' AND s.bucket<>'duplicate'"))
+    used = set(found.values())
+    # a row marked by hand takes the statement row its note names, and no other
+    for r in conn.execute(
+            "SELECT f.id, s.id AS stmt FROM fact_feed f JOIN fact_stmt s"
+            " ON f.note='duplicato di ' || s.id"
+            " WHERE f.bucket='duplicate' AND s.bucket<>'duplicate' ORDER BY f.id"):
+        if r["stmt"] not in used:
+            found[r["id"]] = r["stmt"]
+            used.add(r["stmt"])
+    # the rest by amount and date, up to the day each product is covered by a statement
+    groups: dict[tuple, tuple[list, list]] = defaultdict(lambda: ([], []))
+    columns = "id, product, amount, merchant_key, CAST(julianday(date) AS INTEGER) AS day"
+    for side, done, rows in (
+            (0, used, f"SELECT {columns} FROM fact_stmt WHERE bucket<>'duplicate'"),
+            (1, found, f"SELECT {columns} FROM fact_feed JOIN product_cover USING (product)"
+                       " WHERE bucket<>'duplicate' AND date <= covered_until")):
+        for r in conn.execute(rows):
+            if r["id"] not in done and r["day"] is not None:
+                groups[r["product"], round(r["amount"] * 100)][side].append(r)
+    for stmt, feed in groups.values():
+        found.update(pair_up(stmt, feed))
+    return found
+
+
+def matches_current(conn: sqlite3.Connection) -> bool:
+    return dict(conn.execute("SELECT feed_id, stmt_id FROM feed_match")) == matches(conn)
+
+
+def refresh_matches(conn: sqlite3.Connection) -> None:
+    """To be called before the commit of whatever changes the rows of either source."""
+    if not matches_current(conn):
+        found = matches(conn)
+        conn.execute("DELETE FROM feed_match")
+        conn.executemany("INSERT INTO feed_match (feed_id, stmt_id) VALUES (?,?)", found.items())
+
+
 def ensure_v2(conn: sqlite3.Connection) -> None:
     """Split one mixed txn table into facts per source, then expose the old name as a view.
 
     Statement rows are the closed book up to their closing date; feed rows are the open
-    book after it. Keeping them apart makes duplicates impossible by construction, while
-    every existing query keeps reading `txn`.
+    book after it. `feed_match` says which feed rows are copies of a statement row, and the
+    view leaves those out, while every existing query keeps reading `txn`.
     """
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS fact_stmt (
@@ -415,6 +468,8 @@ def ensure_v2(conn: sqlite3.Connection) -> None:
             bank_status TEXT);
         CREATE TABLE IF NOT EXISTS product_cover (
             product TEXT PRIMARY KEY, covered_until TEXT);
+        CREATE TABLE IF NOT EXISTS feed_match (
+            feed_id TEXT NOT NULL PRIMARY KEY, stmt_id TEXT NOT NULL UNIQUE);
         CREATE TABLE IF NOT EXISTS period (
             month TEXT PRIMARY KEY,
             reconciled INTEGER NOT NULL DEFAULT 0,
@@ -434,6 +489,7 @@ def ensure_v2(conn: sqlite3.Connection) -> None:
                              " ON CONFLICT(product) DO UPDATE SET covered_until="
                              " MAX(covered_until, excluded.covered_until)", (row["product"], end))
         conn.execute("ALTER TABLE txn RENAME TO txn_v1")
+    refresh_matches(conn)      # before the view that reads them
     # one transaction: a reader never finds the view missing
     conn.executescript("BEGIN IMMEDIATE; DROP VIEW IF EXISTS txn;" + V2_VIEW + "COMMIT;")
     conn.executescript("""
@@ -446,9 +502,10 @@ def ensure_v2(conn: sqlite3.Connection) -> None:
 
 # what the commands rely on: anything missing means a new or an older database
 NEEDED_COLUMNS = {
-    "statement": {"seen", "summary"}, "merchant": {"asked_at", "ateco", "source"},
+    "statement": {"seen", "summary"}, "merchant": {"asked_at", "ateco", "source", "searched_at"},
     "account": {"balance_source", "label"}, "fact_stmt": {"bank_status"},
     "fact_feed": {"bank_status"}, "product_cover": {"covered_until"}, "period": {"note"},
+    "feed_match": {"feed_id", "stmt_id"},
 }
 NEEDED_INDEXES = {"fact_stmt_date", "fact_feed_date", "fact_feed_merchant"}
 
@@ -466,7 +523,8 @@ def schema_current(conn: sqlite3.Connection) -> bool:
 def connect_ro(path: Path) -> sqlite3.Connection:
     """For the commands that only read: the file cannot change under them.
 
-    A missing or older schema is migrated once, through connect(), before reopening.
+    A missing or older schema, or rows changed by hand after the last pairing, are put right
+    once, through connect(), before reopening.
     """
     def open_ro() -> sqlite3.Connection:
         conn = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)
@@ -476,7 +534,7 @@ def connect_ro(path: Path) -> sqlite3.Connection:
 
     try:
         conn = open_ro()
-        if schema_current(conn):
+        if schema_current(conn) and matches_current(conn):
             return conn
         conn.close()
     except sqlite3.OperationalError:
@@ -511,6 +569,8 @@ def connect_copy(path: Path) -> sqlite3.Connection:
 def upgrade(conn: sqlite3.Connection) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     if schema_current(conn):
+        refresh_matches(conn)
+        conn.commit()
         return conn
     conn.executescript(SCHEMA)
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(merchant)")}
@@ -525,7 +585,7 @@ def upgrade(conn: sqlite3.Connection) -> sqlite3.Connection:
     txn_cols = {r["name"] for r in conn.execute("PRAGMA table_info(txn)")}
     if "bank_status" not in txn_cols:
         conn.execute("ALTER TABLE txn ADD COLUMN bank_status TEXT")
-    for column in ("asked_at", "ateco", "source"):
+    for column in ("asked_at", "ateco", "source", "searched_at"):
         if column not in cols:
             conn.execute(f"ALTER TABLE merchant ADD COLUMN {column} TEXT")
     conn.commit()
@@ -650,6 +710,7 @@ def ingest(conn: sqlite3.Connection, pdf: Path) -> dict:
         (digest, pdf.name, date.today().isoformat(), st.period_start, st.period_end,
          partial, reconciled, added, seen, "\n".join((problems + notes)[:20]),
          json.dumps(st.summary, ensure_ascii=False)))
+    refresh_matches(conn)
     conn.commit()
 
     return {
@@ -684,7 +745,7 @@ def pending_merchants(conn: sqlite3.Connection, include_asked: bool = False) -> 
     recent = "" if include_asked else (
         " AND (m.asked_at IS NULL OR m.asked_at < date('now','-30 day'))")
     return conn.execute(
-        "SELECT m.key, m.name, m.asked_at, COUNT(*) n, SUM(-t.amount) spent"
+        "SELECT m.key, m.name, m.asked_at, m.searched_at, COUNT(*) n, SUM(-t.amount) spent"
         " FROM txn t JOIN merchant m ON m.key = t.merchant_key"
         " WHERE t.bucket='purchase' AND t.category='Da classificare'" + recent +
         " GROUP BY m.key ORDER BY spent DESC").fetchall()
@@ -733,10 +794,12 @@ def unclassify(conn: sqlite3.Connection, by: str = "", key: str = "") -> int:
     """Undo a classification so it will be researched again."""
     if key:
         cur = conn.execute("UPDATE merchant SET category='Da classificare', confidence=0,"
-                           " resolved_by='', ateco=NULL, asked_at=NULL WHERE key=?", (key,))
+                           " resolved_by='', ateco=NULL, asked_at=NULL, searched_at=NULL"
+                           " WHERE key=?", (key,))
     else:
         cur = conn.execute("UPDATE merchant SET category='Da classificare', confidence=0,"
-                           " resolved_by='', asked_at=NULL WHERE resolved_by=?", (by,))
+                           " resolved_by='', asked_at=NULL, searched_at=NULL"
+                           " WHERE resolved_by=?", (by,))
     pass  # same: nothing to rewrite on the fact tables
     conn.commit()
     return cur.rowcount
@@ -957,11 +1020,16 @@ def enrich(conn: sqlite3.Connection, limit: int = 15) -> list[dict]:
     Without this the agent does one model call per merchant, which is what makes an
     import turn take minutes. Here the searches happen in one process and the model
     decides once.
+
+    Never searched first, then the oldest search, then the highest spend: what a search could
+    not settle leaves its place to the others.
     """
-    rows = pending_merchants(conn)[:limit]
-    out = []
+    rows = sorted(pending_merchants(conn), key=lambda r: r["searched_at"] or "")[:limit]
+    out, searched = [], []
     for row in rows:
         evidence = search_web(f"{row['name']}", 3)
+        if not any(e.get("error") for e in evidence):    # one that failed is still to do
+            searched.append((date.today().isoformat(), row["key"]))
         out.append({
             "key": row["key"],
             "name": row["name"],
@@ -971,6 +1039,8 @@ def enrich(conn: sqlite3.Connection, limit: int = 15) -> list[dict]:
                           "snippet": e.get("snippet", "")[:180]}
                          for e in evidence if not e.get("error")],
         })
+    conn.executemany("UPDATE merchant SET searched_at=? WHERE key=?", searched)
+    conn.commit()
     return out
 
 
@@ -1399,13 +1469,12 @@ def session_days_left() -> int | None:
     return (when - datetime.datetime.now(datetime.timezone.utc)).days
 
 
-def reconcile(conn: sqlite3.Connection, days: int = 2) -> list[dict]:
+def reconcile(conn: sqlite3.Connection) -> list[dict]:
     """Compare the statement (a snapshot) with the bank feed (the flow).
 
     The statement cannot know about rows pulled later, so totals will differ and that is
-    not an error. What matters: (a) each API-only row is either new or a duplicate of a
-    statement row under a different name/date, and (b) the balance chain still closes.
-    This returns the evidence; the pairing decisions are the agent's job. It also writes
+    not an error. What matters: (a) the bank rows of the period with no copy in the statement,
+    and (b) whether the balance chain still closes. This returns the evidence. It also writes
     the month flag, both ways: 1 only when every statement of the month holds.
     """
     out = []
@@ -1431,26 +1500,6 @@ def reconcile(conn: sqlite3.Connection, days: int = 2) -> list[dict]:
             "SELECT id, product, date, amount, merchant_raw, bank_status FROM txn"
             " WHERE statement_id='bank' AND bucket<>'duplicate' AND date BETWEEN ? AND ?",
             (st["period_start"], st["period_end"]))]
-        statement_rows = [dict(r) for r in conn.execute(
-            "SELECT id, product, date, amount, merchant_raw FROM txn"
-            " WHERE statement_id=? AND bucket<>'duplicate' AND date BETWEEN ? AND ?",
-            (st["id"], st["period_start"], st["period_end"]))]
-
-        candidates = []
-        for row in extra:
-            d = date.fromisoformat(row["date"])
-            for other in statement_rows:
-                if other["product"] != row["product"]:
-                    continue
-                if abs(round(other["amount"], 2) - round(row["amount"], 2)) > 0.01:
-                    continue
-                if abs((date.fromisoformat(other["date"]) - d).days) > days:
-                    continue
-                candidates.append({"api": row["id"], "statement": other["id"],
-                                   "amount": row["amount"]})
-                break
-        paired = {c["api"] for c in candidates}
-        unmatched = [r for r in extra if r["id"] not in paired]
 
         # the balance chain is the real referee: statement closing + later movements
         chain = chain_check(conn, summary, st["period_end"])
@@ -1463,8 +1512,10 @@ def reconcile(conn: sqlite3.Connection, days: int = 2) -> list[dict]:
             verdicts[month].append("; ".join(problems))
         out.append({"period": f"{st['period_start']}..{st['period_end']}",
                     "extra_from_bank": len(extra),
-                    "likely_duplicates": candidates,
-                    "unmatched": unmatched,
+                    # nothing left to guess: a pair by id, or by amount and date, is already out
+                    # of the totals. The key stays, empty, for who still reads it
+                    "likely_duplicates": [],
+                    "unmatched": extra,
                     "balance_if_chain_holds": chain["chains"],
                     "problems": problems, "notes": chain["notes"]})
     for month, found in verdicts.items():
@@ -1593,6 +1644,7 @@ def remap_savings(conn: sqlite3.Connection, apply: bool) -> str:
                          (old["label"], DEPOSIT_UID))
             conn.execute("UPDATE account SET label=NULL WHERE uid=?", (old["uid"],))
             labels = 1
+        refresh_matches(conn)
     except BaseException:
         conn.rollback()
         raise
@@ -1724,6 +1776,7 @@ def bank_sync(conn: sqlite3.Connection, days_back: int = 30) -> dict:
         else:
             problems.append(f"movimenti {kind} incompleti: restano pagine oltre la decima")
 
+    refresh_matches(conn)
     conn.commit()
     return {"accounts": accounts, "added": added, "updated": updated,
             "provisional_dates": provisional, "problems": problems,
@@ -1767,14 +1820,16 @@ def rekey(conn: sqlite3.Connection) -> int:
                 # the category someone chose follows the merchant to its new key
                 conn.execute(
                     "INSERT OR IGNORE INTO merchant (key, name, category, confidence, resolved_by,"
-                    " resolved_at, asked_at, ateco, source) SELECT ?, name, category, confidence,"
-                    " resolved_by, resolved_at, asked_at, ateco, source FROM merchant WHERE key=?",
+                    " resolved_at, asked_at, ateco, source, searched_at) SELECT ?, name, category,"
+                    " confidence, resolved_by, resolved_at, asked_at, ateco, source, searched_at"
+                    " FROM merchant WHERE key=?",
                     (key, r["merchant_key"]))
                 changed += 1
             conn.execute("INSERT OR IGNORE INTO merchant (key, name) VALUES (?,?)",
                          (key, r["merchant_raw"]))
     conn.execute("DELETE FROM merchant WHERE key NOT IN (SELECT merchant_key FROM fact_stmt"
                  " UNION SELECT merchant_key FROM fact_feed)")
+    refresh_matches(conn)
     conn.commit()
     return changed
 
@@ -2297,10 +2352,20 @@ def main() -> None:
     elif a.cmd == "anomalies":
         print(json.dumps(anomalies(conn), indent=2, ensure_ascii=False))
     elif a.cmd == "reconcile-link":
-        if not conn.execute("SELECT 1 FROM txn WHERE id=?", (a.api_id,)).fetchone():
-            raise SystemExit(f"id non trovato: {a.api_id}")
+        if not conn.execute("SELECT 1 FROM txn WHERE id=? AND statement_id='bank'",
+                            (a.api_id,)).fetchone():
+            raise SystemExit(f"non è una riga della banca ancora da abbinare: {a.api_id}")
+        if not conn.execute("SELECT 1 FROM fact_stmt WHERE id=? AND bucket<>'duplicate'",
+                            (a.statement_id,)).fetchone():
+            raise SystemExit(f"riga dell'estratto non trovata: {a.statement_id}")
+        copy = conn.execute("SELECT feed_id FROM feed_match WHERE stmt_id=?",
+                            (a.statement_id,)).fetchone()
+        if copy:
+            raise SystemExit(f"riga dell'estratto già abbinata a {copy['feed_id']}: "
+                             f"{a.api_id} è un altro movimento")
         conn.execute("UPDATE fact_feed SET bucket='duplicate', note=? WHERE id=?",
                      (f"duplicato di {a.statement_id}", a.api_id))
+        refresh_matches(conn)
         conn.commit()
         print(f"{a.api_id} marcato duplicato di {a.statement_id}")
     elif a.cmd == "query":

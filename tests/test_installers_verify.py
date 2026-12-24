@@ -115,6 +115,16 @@ class Verify(unittest.TestCase):
         self.assertIn("content", line)
         self.assertIn("bootstrap.sh", done.stderr)
 
+    def test_a_box_that_is_not_hardened_yet(self):
+        path = "/etc/ssh/sshd_config.d/00-hardening.conf"
+        self.box.at(path).write_text("PermitRootLogin yes\n")
+        done, line = self.assert_drift(path)
+        self.assertIn("content", line)
+        self.assertIn("harden-ssh.sh", done.stderr)
+        self.box.at(path).unlink()
+        _, line = self.assert_drift(path)
+        self.assertIn("missing: SSH is not hardened yet, run scripts/harden-ssh.sh", line)
+
     def test_missing_file(self):
         path = f"{HOME}/.local/bin/hermes-python"
         self.box.at(path).unlink()

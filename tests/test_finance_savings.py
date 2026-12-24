@@ -91,7 +91,7 @@ class RemapTest(SavingsCase):
         self.assertEqual(after[2], before[2])
         # and it still announces what --apply then does
         self.assertEqual(self.counts(self.ok("remap-savings", "--apply")), self.counts(trial))
-        self.assertIn("covered_until", self.sql("SELECT sql FROM sqlite_master WHERE name='txn'")[0][0])
+        self.assertIn("feed_match", self.sql("SELECT sql FROM sqlite_master WHERE name='txn'")[0][0])
 
     def test_the_dry_run_reads_a_database_without_the_newest_columns(self):
         self.sql("ALTER TABLE account DROP COLUMN label")

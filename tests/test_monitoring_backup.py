@@ -147,6 +147,45 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.dumps.iterdir()),
                          ["finance_finance.db.dump", "state.db.dump"])
 
+    def test_a_database_that_lost_its_tables_does_not_replace_the_dump(self):
+        # Truncated to nothing, or every table dropped: sqlite finds both perfectly sound.
+        state, dump = self.box.hermes / "state.db", self.dumps / "state.db.dump"
+        script = self.generate()
+        self.box.run(script)
+        good = dump.read_bytes()
+
+        def drop_all():
+            with sqlite3.connect(state) as con:
+                con.execute("CREATE TABLE IF NOT EXISTS t (x)")
+                con.execute("DROP TABLE t")
+            con.close()
+
+        for name, empty in (("zero bytes", lambda: state.write_bytes(b"")), ("no tables", drop_all)):
+            with self.subTest(name):
+                for log in ("curl", "restic"):
+                    (self.box.root / "log" / log).unlink()
+                empty()
+                run = self.box.run(script)
+                self.assertFailedOnce(run, "database state.db (its dump is from an earlier night")
+                self.assertIn("state.db: copy rejected: it has no tables, and its last dump has some", run.stderr)
+                self.assertEqual(dump.read_bytes(), good)
+                self.assertEqual(self.box.log("restic").count("backup "), 1)
+                self.assertEqual(sorted(p.name for p in self.dumps.iterdir()),
+                                 ["finance_finance.db.dump", "state.db.dump"])
+
+    def test_a_database_that_never_had_tables_is_fine(self):
+        (self.box.hermes / "unused.db").touch()
+        script = self.generate()
+        for night in (1, 2):
+            with self.subTest(night=night):
+                run = self.box.run(script)
+                self.assertEqual((run.returncode, run.stderr), (0, ""))
+        make_db(self.box.hermes / "unused.db")
+        self.assertEqual(self.box.run(script).returncode, 0)
+        with sqlite3.connect(self.dumps / "unused.db.dump") as con:
+            self.assertEqual(con.execute("SELECT x FROM t").fetchall(), [(42,)])
+        con.close()
+
     def test_page_damage_on_the_first_night(self):
         make_big_db(self.box.hermes / "state.db")
         damage_a_page(self.box.hermes / "state.db")

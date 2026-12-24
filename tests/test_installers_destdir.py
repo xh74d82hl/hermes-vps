@@ -33,6 +33,7 @@ EXPECTED = {
         f"{SCRIPTS}/finance-insights.sh": 0o755,
         f"{SKILLS}/finance/SKILL.md": 0o644,
         f"{SKILLS}/intake/SKILL.md": 0o644,
+        f"{SKILLS}/link-librarian/SKILL.md": 0o644,
         f"{UNITS}/hermes-bank-sync.service": 0o644,
         f"{UNITS}/hermes-bank-sync.timer": 0o644,
     },
@@ -52,7 +53,8 @@ DIRS = {
     "install-reminders": {SCRIPTS: 0o755, f"{SCRIPTS}/reminders": 0o700,
                           f"{SKILLS}/reminders": 0o755, f"{SKILLS}/voice-brief": 0o755},
     "install-finance": {SCRIPTS: 0o755, f"{HOME}/.hermes/finance": 0o700,
-                        f"{SKILLS}/finance": 0o755, f"{SKILLS}/intake": 0o755},
+                        f"{SKILLS}/finance": 0o755, f"{SKILLS}/intake": 0o755,
+                        f"{SKILLS}/link-librarian": 0o755},
     "install-google": {GOOGLE: 0o755, f"{GOOGLE}/references": 0o755, f"{GOOGLE}/scripts": 0o755},
 }
 

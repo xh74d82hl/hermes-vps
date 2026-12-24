@@ -50,6 +50,9 @@ JOBS_FILE = HERMES_HOME / "cron" / "jobs.json"
 GOOGLE_API = HERMES_HOME / "skills" / "productivity" / "google-workspace" / "scripts" / "google_api.py"
 
 DEFAULT_VOICE = "it-IT-ElsaNeural"
+# The reminder leaves only when the voice is done: one that hangs must not hold it.
+PROBE_SECONDS = 20
+VOICE_SECONDS = 60
 DEFAULT_DELIVER = os.environ.get("HERMES_REMIND_DELIVER", "telegram")
 EVENT_MINUTES = 15
 LATE_MINUTES = 15
@@ -452,9 +455,9 @@ def tts_python() -> str:
     for cand in candidates:
         try:
             probe = subprocess.run(
-                [str(cand), "-c", "import edge_tts"], capture_output=True
+                [str(cand), "-c", "import edge_tts"], capture_output=True, timeout=PROBE_SECONDS
             )
-        except OSError:
+        except (OSError, subprocess.TimeoutExpired):
             continue  # half an update: there, but it does not start
         if probe.returncode == 0:
             return str(cand)
@@ -473,12 +476,12 @@ def synth_voice(rid: str, text: str) -> str:
         subprocess.run(
             [py, "-m", "edge_tts", "--voice", DEFAULT_VOICE, "--file", str(said),
              "--write-media", str(mp3)],
-            check=True, capture_output=True,
+            check=True, capture_output=True, timeout=VOICE_SECONDS,
         )
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp3),
              "-c:a", "libopus", "-b:a", "48k", str(ogg)],
-            check=True, capture_output=True,
+            check=True, capture_output=True, timeout=VOICE_SECONDS,
         )
     return str(ogg)
 

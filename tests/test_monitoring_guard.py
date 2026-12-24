@@ -57,6 +57,15 @@ class GuardTest(unittest.TestCase):
         (self.box.hermes / "google_token.json").unlink()
         self.assertEqual(self.guard(GOOGLE_RC="1"), [])
 
+    def test_disk_or_memory_unreadable(self):
+        for tool, message in (("df", "Spazio su disco non leggibile"), ("free", "Memoria disponibile non leggibile")):
+            for name, body in {"fails": "exit 1", "no answer": "exit 0", "cut short": "echo Mem:; echo /dev/x",
+                               "not a number": "echo Mem: 1 2 3 4 5 molta; echo /dev/x 1 2 3 - /"}.items():
+                with self.subTest(tool=tool, name=name):
+                    self.box.host()
+                    self.box.stub(tool, f"#!/bin/bash\n{body}\n")
+                    self.assertOneMessage(self.guard(), message)
+
     def test_gateway_memory_unreadable(self):
         self.gateway(0)
         self.assertOneMessage(self.guard(), "Memoria del gateway non leggibile")

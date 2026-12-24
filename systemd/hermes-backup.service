@@ -13,5 +13,7 @@ Type=oneshot
 # A normal run is ~15 s; two hours means something is wrong, not that it is slow.
 TimeoutStartSec=2h
 ExecStart=/usr/local/sbin/hermes-backup
+# For doctor.sh: systemd forgets a failure at the next reboot. "+" = as root, whoever runs the job.
+ExecStopPost=+/bin/sh -c 'mkdir -pm 700 /var/lib/hermes-last-run && echo "$$SERVICE_RESULT $$(date +%%s)" > /var/lib/hermes-last-run/%N'
 Nice=10
 IOSchedulingClass=idle

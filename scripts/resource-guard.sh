@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Daily thresholds. Silent unless something is actually wrong, so it never becomes noise.
-# A gateway, backup, bank or Google input it cannot read is reported too, never skipped.
+# An input it cannot read is reported too, never skipped.
 set -uo pipefail
 
 AGENT_USER="hermes"
@@ -27,10 +27,16 @@ gateway_anon_mb() {
 }
 
 DISK="$(df -P / | awk 'NR==2 {gsub("%","",$5); print $5}')"
-[ "${DISK:-0}" -ge "$DISK_LIMIT" ] && msgs+=("Disco al ${DISK}% (soglia ${DISK_LIMIT}%)")
+case "$DISK" in
+  ''|*[!0-9]*) msgs+=("Spazio su disco non leggibile") ;;
+  *) [ "$DISK" -ge "$DISK_LIMIT" ] && msgs+=("Disco al ${DISK}% (soglia ${DISK_LIMIT}%)") ;;
+esac
 
 MEM="$(free -m | awk '/^Mem:/ {print $7}')"
-[ "${MEM:-9999}" -le "$MEM_LIMIT_MB" ] && msgs+=("Memoria disponibile ${MEM} MB (soglia ${MEM_LIMIT_MB})")
+case "$MEM" in
+  ''|*[!0-9]*) msgs+=("Memoria disponibile non leggibile") ;;
+  *) [ "$MEM" -le "$MEM_LIMIT_MB" ] && msgs+=("Memoria disponibile ${MEM} MB (soglia ${MEM_LIMIT_MB})") ;;
+esac
 
 ACTIVE="$(as_agent 'systemctl --user is-active hermes-gateway' 2>/dev/null)"
 RSS="$(gateway_anon_mb)"

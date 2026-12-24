@@ -78,17 +78,23 @@ Per riconciliare le due fonti:
 finance-ledger reconcile
 ```
 
-Restituisce, per ogni estratto: le righe arrivate solo dalla banca, le coppie che sembrano lo
-stesso movimento (stesso prodotto, importo, data ±2 giorni) e il saldo che risulterebbe dalla
-catena. Il lavoro dell'agente è **giudicare le coppie**:
+Le copie sono già abbinate e fuori dai totali: una riga della banca per una dell'estratto,
+stesso id oppure stesso prodotto, stesso importo e data entro 2 giorni. Due acquisti uguali
+restano due. Per ogni estratto `reconcile` restituisce in `unmatched` le righe che ha solo la
+banca, e il saldo che risulterebbe dalla catena. **Non c'è nulla da abbinare a mano**, e
+`likely_duplicates` è sempre vuoto.
+
+Righe in `unmatched` (movimenti interni, cose nuove) sono normali solo se `finance-ledger check`
+non segnala una differenza: se la segnala, riportala con la cifra. Solo quando la differenza è
+proprio l'importo di una di quelle righe, e l'utente conferma che è lo stesso movimento di una
+riga dell'estratto con un'altra data:
 
 ```bash
-finance-ledger reconcile-link "<id api>" "<id estratto>"   # è lo stesso movimento
+finance-ledger reconcile-link "<id banca>" "<id estratto>"
 ```
 
-Quello che resta non accoppiato (movimenti interni, cose nuove) è normale solo se
-`finance-ledger check` non segnala una differenza: se la segnala, riportala con la cifra. Non
-marcare come duplicato ciò che non lo è: la riga sparisce dai totali.
+La riga della banca sparisce dai totali. Se il comando rifiuta perché la riga dell'estratto è già
+abbinata a un'altra, sono due movimenti diversi: non insistere.
 
 **Due controlli, due risposte diverse.** Non sono la stessa cosa e vanno detti separatamente:
 
@@ -169,9 +175,10 @@ coprono, poi finance-ledger report." \
 ```
 
 Inside the job, work in **one payload, one decision**: `finance-ledger enrich --limit 15`
-runs the searches and returns the 15 pending merchants with the highest spend, skipping
-those asked in the last 30 days, each with its evidence, so a single model call can
-classify them all:
+runs the searches and returns 15 pending merchants, each with its evidence, so a single
+model call can classify them all. It goes through the whole queue: first the ones never
+searched, by spend, then those whose search is the oldest, skipping those asked in the last
+30 days. A search that failed is tried again at the next run:
 
 ```bash
 finance-ledger enrich --limit 15
@@ -230,7 +237,8 @@ Then:
      When both fit, the code decides.
    - no code and no evidence: leave it unclassified instead of calling it a bar.
 7. **Ask the user only when the evidence is absent or contradictory**, five at most,
-   with movements and total, and mark them asked with `finance-ledger mark-asked <key>`
+   with movements and total: first those with a `searched_at` in `pending`, which a search
+   has already failed to explain. Mark them asked with `finance-ledger mark-asked <key>`
    (one or more keys, as printed by `pending`). Personal names behind card processors,
    generic terminals: those are theirs to answer.
 8. Never invent. `Da classificare` is an honest state; a wrong category poisons every

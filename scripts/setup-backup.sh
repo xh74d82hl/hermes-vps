@@ -67,6 +67,8 @@ scan=ok
 mapfile -d '' -t dbs < <(find "\$SRC" -name '*.db' -not -path '*/hermes-agent/*' -print0)
 wait "\$!" || { scan=incomplete; failed+=("database scan"); }
 new="\$DUMP/.new"
+# Asked only of a file with something in it: sqlite3 would create a missing one.
+tables() { if [ -s "\$1" ]; then sqlite3 "\$1" "SELECT count(*) FROM sqlite_master WHERE type='table';"; else echo 0; fi; }
 for db in "\${dbs[@]}"; do
   name="\${db#\$SRC/}"
   out="\$DUMP/\$(echo "\$name" | tr '/' '_').dump"
@@ -74,10 +76,12 @@ for db in "\${dbs[@]}"; do
   check=""
   rm -f "\$new" "\$new"-*
   # .backup copies a damaged page and exits 0, so the copy must pass the drill's own check
-  # before it replaces the last good one.
+  # before it replaces the last good one. An emptied database passes it too: hence the tables.
   # The rm drops the -wal/-shm of an interrupted sqlite3: beside a new dump they could spoil it.
   if dump "\$db" > "\$new" \\
     && check="\$(sqlite3 "\$new" 'PRAGMA integrity_check(1);' 2>&1)" && [ "\$check" = ok ] \\
+    && { [ "\$(tables "\$new")" != 0 ] || [ "\$(tables "\$out")" = 0 ] \\
+         || { check="it has no tables, and its last dump has some"; false; }; } \\
     && rm -f "\$out-wal" "\$out-shm" && mv -f "\$new" "\$out"; then
     continue
   fi

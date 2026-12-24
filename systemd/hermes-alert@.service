@@ -1,8 +1,23 @@
 [Unit]
 Description=Telegram alert for failed unit %i
+# No limit: the starts that come from OnFailure count too, so it would refuse later alerts.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 # %i = the unit that failed, passed through OnFailure=hermes-alert@%n.service
 ExecStart=/usr/local/sbin/hermes-alert %i
+# A hang would never fail, so never be tried again.
+TimeoutStartSec=5min
+# Not delivered: try again until it is, after 1 minute, then up to 1 hour apart. Before systemd 254
+# the last two do not exist, and it is always 1 minute. Exit 2 = no credentials, which no try can fix.
+Restart=on-failure
+RestartSec=1min
+RestartSteps=6
+RestartMaxDelaySec=1h
+RestartPreventExitStatus=2
+# The message of the first try, kept between tries and removed after the last one. It quotes the journal.
+RuntimeDirectory=hermes-alert-%i
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
 Nice=10

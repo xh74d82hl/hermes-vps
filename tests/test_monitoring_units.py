@@ -1,5 +1,6 @@
 """What every scheduled unit needs for its failure to be noticed."""
 
+import re
 import unittest
 
 from monitoring.sandbox import REPO
@@ -22,6 +23,16 @@ class JobUnitsTest(unittest.TestCase):
         for name, text in self.units.items():
             with self.subTest(unit=name):
                 self.assertRegex(text, r"(?m)^OnFailure=hermes-alert@%n\.service$")
+
+    def test_every_job_leaves_its_result_for_after_a_reboot(self):
+        # doctor.sh reads it. The gateway watch needs none: it runs again five minutes later.
+        self.units.pop("hermes-gateway-watch.service")
+        lines = {name: re.findall(r"(?m)^ExecStopPost=(.*)$", text) for name, text in self.units.items()}
+        self.assertEqual(set(map(tuple, lines.values())), {tuple(lines["hermes-backup.service"])}, lines)
+        command, = lines["hermes-backup.service"]
+        # As root, even where the job runs as the agent, and in a directory only root enters.
+        self.assertTrue(command.startswith("+/bin/sh -c '"), command)
+        self.assertIn("mkdir -pm 700 /var/lib/hermes-last-run ", command)
 
     def test_only_root_reads_what_a_job_remembers(self):
         for name in ("hermes-gateway-watch", "hermes-backup-check"):

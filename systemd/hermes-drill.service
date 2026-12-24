@@ -8,4 +8,6 @@ Type=oneshot
 # Longer than the other jobs because it downloads a whole snapshot.
 TimeoutStartSec=30min
 ExecStart=/usr/local/sbin/hermes-restore-drill
+# For doctor.sh: systemd forgets a failure at the next reboot. "+" = as root, whoever runs the job.
+ExecStopPost=+/bin/sh -c 'mkdir -pm 700 /var/lib/hermes-last-run && echo "$$SERVICE_RESULT $$(date +%%s)" > /var/lib/hermes-last-run/%N'
 Nice=10

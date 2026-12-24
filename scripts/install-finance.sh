@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install the finance layer: one CLI that turns statement PDFs into a reconciled
-# ledger, plus the skill that fires it when a PDF lands in the Telegram chat.
+# ledger, plus the skills for what lands in the Telegram chat: statements, other files, links.
 #
 #   sudo ./scripts/install-finance.sh
 set -euo pipefail
@@ -17,7 +17,7 @@ cd /
 log() { printf '\n==> %s\n' "$*"; }
 
 log "Checking the skills for edits made on the box"
-guard_skills finance intake
+guard_skills finance intake link-librarian
 
 log "CLI"
 agent_dir 755 .hermes/scripts
@@ -33,7 +33,7 @@ EOF
 chmod 755 "$DESTDIR/usr/local/bin/finance-ledger"
 
 log "Skills"
-for skill in finance intake; do
+for skill in finance intake link-librarian; do
   agent_dir 755 "$SKILLS/$skill"
   agent_file 644 "$HERE/skills/$skill/SKILL.md" "$SKILLS/$skill/SKILL.md"
 done
