@@ -169,9 +169,10 @@ coprono, poi finance-ledger report." \
 ```
 
 Inside the job, work in **one payload, one decision**: `finance-ledger enrich --limit 15`
-runs the searches and returns the 15 pending merchants with the highest spend, skipping
-those asked in the last 30 days, each with its evidence, so a single model call can
-classify them all:
+runs the searches and returns 15 pending merchants, each with its evidence, so a single
+model call can classify them all. It goes through the whole queue: first the ones never
+searched, by spend, then those whose search is the oldest, skipping those asked in the last
+30 days. A search that failed is tried again at the next run:
 
 ```bash
 finance-ledger enrich --limit 15
@@ -230,7 +231,8 @@ Then:
      When both fit, the code decides.
    - no code and no evidence: leave it unclassified instead of calling it a bar.
 7. **Ask the user only when the evidence is absent or contradictory**, five at most,
-   with movements and total, and mark them asked with `finance-ledger mark-asked <key>`
+   with movements and total: first those with a `searched_at` in `pending`, which a search
+   has already failed to explain. Mark them asked with `finance-ledger mark-asked <key>`
    (one or more keys, as printed by `pending`). Personal names behind card processors,
    generic terminals: those are theirs to answer.
 8. Never invent. `Da classificare` is an honest state; a wrong category poisons every

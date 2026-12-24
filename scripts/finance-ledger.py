@@ -446,7 +446,7 @@ def ensure_v2(conn: sqlite3.Connection) -> None:
 
 # what the commands rely on: anything missing means a new or an older database
 NEEDED_COLUMNS = {
-    "statement": {"seen", "summary"}, "merchant": {"asked_at", "ateco", "source"},
+    "statement": {"seen", "summary"}, "merchant": {"asked_at", "ateco", "source", "searched_at"},
     "account": {"balance_source", "label"}, "fact_stmt": {"bank_status"},
     "fact_feed": {"bank_status"}, "product_cover": {"covered_until"}, "period": {"note"},
 }
@@ -525,7 +525,7 @@ def upgrade(conn: sqlite3.Connection) -> sqlite3.Connection:
     txn_cols = {r["name"] for r in conn.execute("PRAGMA table_info(txn)")}
     if "bank_status" not in txn_cols:
         conn.execute("ALTER TABLE txn ADD COLUMN bank_status TEXT")
-    for column in ("asked_at", "ateco", "source"):
+    for column in ("asked_at", "ateco", "source", "searched_at"):
         if column not in cols:
             conn.execute(f"ALTER TABLE merchant ADD COLUMN {column} TEXT")
     conn.commit()
@@ -684,7 +684,7 @@ def pending_merchants(conn: sqlite3.Connection, include_asked: bool = False) -> 
     recent = "" if include_asked else (
         " AND (m.asked_at IS NULL OR m.asked_at < date('now','-30 day'))")
     return conn.execute(
-        "SELECT m.key, m.name, m.asked_at, COUNT(*) n, SUM(-t.amount) spent"
+        "SELECT m.key, m.name, m.asked_at, m.searched_at, COUNT(*) n, SUM(-t.amount) spent"
         " FROM txn t JOIN merchant m ON m.key = t.merchant_key"
         " WHERE t.bucket='purchase' AND t.category='Da classificare'" + recent +
         " GROUP BY m.key ORDER BY spent DESC").fetchall()
@@ -733,10 +733,12 @@ def unclassify(conn: sqlite3.Connection, by: str = "", key: str = "") -> int:
     """Undo a classification so it will be researched again."""
     if key:
         cur = conn.execute("UPDATE merchant SET category='Da classificare', confidence=0,"
-                           " resolved_by='', ateco=NULL, asked_at=NULL WHERE key=?", (key,))
+                           " resolved_by='', ateco=NULL, asked_at=NULL, searched_at=NULL"
+                           " WHERE key=?", (key,))
     else:
         cur = conn.execute("UPDATE merchant SET category='Da classificare', confidence=0,"
-                           " resolved_by='', asked_at=NULL WHERE resolved_by=?", (by,))
+                           " resolved_by='', asked_at=NULL, searched_at=NULL"
+                           " WHERE resolved_by=?", (by,))
     pass  # same: nothing to rewrite on the fact tables
     conn.commit()
     return cur.rowcount
@@ -957,11 +959,16 @@ def enrich(conn: sqlite3.Connection, limit: int = 15) -> list[dict]:
     Without this the agent does one model call per merchant, which is what makes an
     import turn take minutes. Here the searches happen in one process and the model
     decides once.
+
+    Never searched first, then the oldest search, then the highest spend: what a search could
+    not settle leaves its place to the others.
     """
-    rows = pending_merchants(conn)[:limit]
-    out = []
+    rows = sorted(pending_merchants(conn), key=lambda r: r["searched_at"] or "")[:limit]
+    out, searched = [], []
     for row in rows:
         evidence = search_web(f"{row['name']}", 3)
+        if not any(e.get("error") for e in evidence):    # one that failed is still to do
+            searched.append((date.today().isoformat(), row["key"]))
         out.append({
             "key": row["key"],
             "name": row["name"],
@@ -971,6 +978,8 @@ def enrich(conn: sqlite3.Connection, limit: int = 15) -> list[dict]:
                           "snippet": e.get("snippet", "")[:180]}
                          for e in evidence if not e.get("error")],
         })
+    conn.executemany("UPDATE merchant SET searched_at=? WHERE key=?", searched)
+    conn.commit()
     return out
 
 
@@ -1767,8 +1776,9 @@ def rekey(conn: sqlite3.Connection) -> int:
                 # the category someone chose follows the merchant to its new key
                 conn.execute(
                     "INSERT OR IGNORE INTO merchant (key, name, category, confidence, resolved_by,"
-                    " resolved_at, asked_at, ateco, source) SELECT ?, name, category, confidence,"
-                    " resolved_by, resolved_at, asked_at, ateco, source FROM merchant WHERE key=?",
+                    " resolved_at, asked_at, ateco, source, searched_at) SELECT ?, name, category,"
+                    " confidence, resolved_by, resolved_at, asked_at, ateco, source, searched_at"
+                    " FROM merchant WHERE key=?",
                     (key, r["merchant_key"]))
                 changed += 1
             conn.execute("INSERT OR IGNORE INTO merchant (key, name) VALUES (?,?)",

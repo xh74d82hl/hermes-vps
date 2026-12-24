@@ -671,6 +671,78 @@ class NameRulesTest(LedgerCase):
                     self.assertEqual(self.ledger.literal_category(name), category)
 
 
+class EnrichTest(LedgerCase):
+    """The weekly job searches a few merchants at a time: every one gets its turn."""
+
+    def setUp(self):
+        super().setUp()
+        self.new_db()
+        for n, name in enumerate(("Alfa", "Beta", "Gamma", "Delta")):
+            self.stmt_row(name, "conto", "2030-01-05", -40.0 + n, f"{name} Prova")
+        self.broken = set()
+        self.ledger.search_web = lambda query, limit=5: (
+            [{"error": "tavily: quota"}] if query in self.broken
+            else [] if query.startswith("Gamma") else [{"title": f"{query}, un sito", "url": "u", "snippet": "s"}])
+
+    def enrich(self, limit=2):
+        return [row["key"].split()[0].title() for row in json.loads(self.ok("enrich", "--limit", limit))]
+
+    def on(self, day):
+        self.ledger.date = type("Day", (datetime.date,), {"today": classmethod(lambda cls: day)})
+
+    def test_the_whole_queue_gets_its_turn(self):
+        weeks = [datetime.date(2030, 3, 4 + 7 * n) for n in range(3)]
+        for day, found in zip(weeks, (["Alfa", "Beta"], ["Gamma", "Delta"], ["Alfa", "Beta"])):
+            self.on(day)
+            self.assertEqual(self.enrich(), found)
+        # a merchant never searched goes first, however small
+        self.stmt_row("Epsilon", "conto", "2030-01-06", -1.0, "Epsilon Prova")
+        self.assertEqual(self.enrich(), ["Epsilon", "Gamma"])
+
+    def test_a_search_that_failed_does_not_count(self):
+        self.broken = {"Alfa Prova", "Beta Prova"}
+        self.assertEqual(self.enrich(), ["Alfa", "Beta"])
+        self.broken = set()
+        self.assertEqual(self.enrich(), ["Alfa", "Beta"])
+        self.assertEqual(self.enrich(), ["Gamma", "Delta"])
+        # no result is an answer too
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM merchant WHERE searched_at='2030-03-20'"), [(4,)])
+
+    def test_searched_is_not_asked(self):
+        self.enrich()
+        for command in (("pending",), ("pending", "--new")):
+            rows = json.loads(self.ok(*command))
+            self.assertEqual([(r["name"].split()[0], r["searched_at"]) for r in rows],
+                             [("Alfa", "2030-03-20"), ("Beta", "2030-03-20"), ("Gamma", None), ("Delta", None)])
+        self.ok("mark-asked", "gamma prova")
+        self.assertEqual(self.enrich(), ["Delta", "Alfa"])
+
+    def test_an_undone_classification_is_searched_again_first(self):
+        self.enrich(4)
+        self.ok("classify", "--key", "delta prova", "--category", "Svago", "--by", "agent")
+        self.ok("classify", "--key", "gamma prova", "--category", "Svago")
+        self.ok("unclassify", "--by", "agent")
+        self.assertEqual(self.enrich(1), ["Delta"])
+        self.ok("unclassify", "--key", "gamma prova")
+        self.assertEqual(self.enrich(1), ["Gamma"])
+
+    def test_a_new_key_keeps_the_date_of_the_search(self):
+        self.enrich(4)
+        self.sql("UPDATE fact_stmt SET merchant_key='x ' || merchant_key")
+        self.sql("UPDATE merchant SET key='x ' || key")
+        self.ok("rekey")
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM merchant WHERE searched_at IS NOT NULL"), [(4,)])
+
+    def test_a_database_from_before_gets_the_column(self):
+        self.ok("mark-asked", "alfa prova")
+        self.sql("ALTER TABLE merchant DROP COLUMN searched_at")
+        before = self.dump("fact_stmt")
+        self.assertEqual(len(json.loads(self.ok("pending"))), 4)
+        self.assertEqual(self.dump("fact_stmt"), before)
+        self.assertEqual(self.sql("SELECT key, asked_at, searched_at FROM merchant WHERE asked_at<>''"),
+                         [("alfa prova", "2030-03-20", None)])
+
+
 class PolicyTest(LedgerCase):
     """The classification policy of AGENTS.md, through the commands that apply it."""
 
