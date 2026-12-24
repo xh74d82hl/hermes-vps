@@ -17,6 +17,10 @@ AGENT_HOME="/home/$AGENT_USER"
 cd /
 
 log() { printf '\n==> %s\n' "$*"; }
+# Newest executable among the paths. sort -V because as text 3.14.10 comes before 3.14.9.
+newest() {
+  printf '%s\n' "$@" | sort -V | while IFS= read -r p; do [ ! -x "$p" ] || echo "$p"; done | tail -n 1
+}
 
 log "ffmpeg"
 if command -v ffmpeg >/dev/null 2>&1; then
@@ -29,25 +33,18 @@ else
 fi
 
 log "Locating the gateway interpreter"
-PY=""
-for p in "$AGENT_HOME"/.hermes/tools/python-*/bin/python3; do
-  [ -x "$p" ] || continue
-  PY="$p"   # glob expands in version order; last = newest
-done
+PY="$(newest "$AGENT_HOME"/.hermes/tools/python-*/bin/python3)"
 if [ -z "$PY" ]; then
   echo "no gateway interpreter found under $AGENT_HOME/.hermes/tools/python-*/bin/python3" >&2
   echo "install Hermes first (scripts/install-hermes.sh)" >&2
   exit 1
 fi
 echo "using: $PY"
-"$PY" --version
+# As the agent: these binaries are its own, so root must never run them.
+sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$PY" --version
 
 log "Installing edge-tts into that interpreter"
-UV=""
-for u in "$AGENT_HOME"/.hermes/tools/uv-*/uv; do
-  [ -x "$u" ] || continue
-  UV="$u"
-done
+UV="$(newest "$AGENT_HOME"/.hermes/tools/uv-*/uv)"
 if [ -n "$UV" ]; then
   sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$UV" pip install --python "$PY" edge-tts
 else
@@ -63,7 +60,8 @@ chown "$AGENT_USER" "$TMP"   # the smoke test runs as the agent user; this dir i
 trap 'rm -rf "$TMP"' EXIT
 sudo -u "$AGENT_USER" env HOME="$AGENT_HOME" "$PY" -m edge_tts --voice it-IT-ElsaNeural \
   --text "Ciao, il test vocale funziona." --write-media "$TMP/a.mp3" >/dev/null
-ffmpeg -y -loglevel error -i "$TMP/a.mp3" -c:a libopus -b:a 48k "$TMP/a.ogg"
+# Also as the agent: it owns $TMP, so root would follow a link planted at a.ogg.
+sudo -u "$AGENT_USER" ffmpeg -y -loglevel error -i "$TMP/a.mp3" -c:a libopus -b:a 48k "$TMP/a.ogg"
 echo "OK: $(ls -l "$TMP/a.ogg" | awk '{print $5}') bytes of Ogg/Opus"
 
 cat <<EOF

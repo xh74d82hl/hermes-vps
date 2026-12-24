@@ -20,7 +20,7 @@ log "Packages"
 apt-get update -y
 apt-get install -y --no-install-recommends \
   ca-certificates curl git tar xz-utils gnupg sudo ufw fail2ban unattended-upgrades \
-  libatomic1 python3-systemd restic sqlite3 jq htop tmux rsync
+  libatomic1 python3-systemd restic sqlite3 jq htop tmux rsync logrotate
 # snapd is useless here and costs RAM; ignore if absent.
 apt-get purge -y snapd 2>/dev/null || true
 if [ "$INSTALL_DOCKER" = yes ]; then apt-get install -y --no-install-recommends docker.io; fi
@@ -31,7 +31,9 @@ if ! id "$ADMIN_USER" >/dev/null 2>&1; then adduser --disabled-password --gecos 
 usermod -aG sudo "$ADMIN_USER"
 install -d -m 700 -o "$ADMIN_USER" -g "$ADMIN_USER" "/home/$ADMIN_USER/.ssh"
 AK="/home/$ADMIN_USER/.ssh/authorized_keys"
-touch "$AK"; grep -qxF "$ADMIN_SSH_PUBKEY" "$AK" || echo "$ADMIN_SSH_PUBKEY" >> "$AK"
+touch "$AK"
+[ -z "$(tail -c 1 "$AK")" ] || echo >> "$AK"   # no final newline: our key would join the last one
+grep -qxF "$ADMIN_SSH_PUBKEY" "$AK" || echo "$ADMIN_SSH_PUBKEY" >> "$AK"
 chown "$ADMIN_USER:$ADMIN_USER" "$AK"; chmod 600 "$AK"
 # Passwordless sudo is convenient but only the admin (never the agent) gets it.
 echo "$ADMIN_USER ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/90-$ADMIN_USER"; chmod 440 "/etc/sudoers.d/90-$ADMIN_USER"
@@ -50,18 +52,20 @@ fi
 echo 'vm.swappiness=10' > /etc/sysctl.d/99-swappiness.conf; sysctl -p /etc/sysctl.d/99-swappiness.conf >/dev/null
 
 log "Firewall: deny in, allow SSH"
-ufw --force reset >/dev/null
-ufw default deny incoming; ufw default allow outgoing
+# No reset: a re-run must not drop the firewall or the owner's rules. SSH first, or enabling locks us out.
 ufw allow 22/tcp
+ufw default deny incoming; ufw default allow outgoing
 ufw --force enable
 
 log "fail2ban + unattended-upgrades"
+# Debian's default action needs the nftables package, which --no-install-recommends leaves out: every ban failed.
 cat > /etc/fail2ban/jail.d/sshd.local <<'EOF'
 [sshd]
 enabled = true
 backend = systemd
 maxretry = 5
 bantime = 1h
+banaction = iptables-multiport
 EOF
 systemctl enable --now fail2ban; systemctl restart fail2ban
 dpkg-reconfigure -f noninteractive unattended-upgrades

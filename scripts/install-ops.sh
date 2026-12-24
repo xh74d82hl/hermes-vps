@@ -6,25 +6,36 @@
 set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# DESTDIR renders the files into a throwaway tree and changes nothing else (verify-deploy.sh).
+DESTDIR="${DESTDIR:+$(realpath -m "$DESTDIR")}"   # absolute, because of the cd
+UNITS="$DESTDIR/etc/systemd/system"
+SBIN="$DESTDIR/usr/local/sbin"
 cd /
 
 log() { printf '\n==> %s\n' "$*"; }
 
 log "Scripts"
-install -m 700 "$HERE/scripts/notify.sh"        /usr/local/sbin/hermes-notify
-install -m 700 "$HERE/scripts/health-digest.sh" /usr/local/sbin/hermes-health-digest
-install -m 700 "$HERE/scripts/resource-guard.sh" /usr/local/sbin/hermes-resource-guard
-install -m 700 "$HERE/scripts/restore-drill.sh" /usr/local/sbin/hermes-restore-drill
-ls -l /usr/local/sbin/hermes-notify /usr/local/sbin/hermes-health-digest \
-      /usr/local/sbin/hermes-resource-guard /usr/local/sbin/hermes-restore-drill
+mkdir -p "$SBIN" "$UNITS"
+install -m 700 "$HERE/scripts/notify.sh"        "$SBIN/hermes-notify"
+install -m 700 "$HERE/scripts/health-digest.sh" "$SBIN/hermes-health-digest"
+install -m 700 "$HERE/scripts/resource-guard.sh" "$SBIN/hermes-resource-guard"
+install -m 700 "$HERE/scripts/restore-drill.sh" "$SBIN/hermes-restore-drill"
+ls -l "$SBIN/hermes-notify" "$SBIN/hermes-health-digest" \
+      "$SBIN/hermes-resource-guard" "$SBIN/hermes-restore-drill"
 
 log "Units"
-install -m 644 "$HERE/systemd/hermes-health.service"       /etc/systemd/system/
-install -m 644 "$HERE/systemd/hermes-health.timer"         /etc/systemd/system/
-install -m 644 "$HERE/systemd/hermes-guard.service"        /etc/systemd/system/
-install -m 644 "$HERE/systemd/hermes-guard.timer"          /etc/systemd/system/
-install -m 644 "$HERE/systemd/hermes-drill.service"        /etc/systemd/system/
-install -m 644 "$HERE/systemd/hermes-drill.timer"          /etc/systemd/system/
+install -m 644 "$HERE/systemd/hermes-health.service"       "$UNITS/"
+install -m 644 "$HERE/systemd/hermes-health.timer"         "$UNITS/"
+install -m 644 "$HERE/systemd/hermes-guard.service"        "$UNITS/"
+install -m 644 "$HERE/systemd/hermes-guard.timer"          "$UNITS/"
+install -m 644 "$HERE/systemd/hermes-drill.service"        "$UNITS/"
+install -m 644 "$HERE/systemd/hermes-drill.timer"          "$UNITS/"
+
+if [ -n "$DESTDIR" ]; then
+  echo "rendered into $DESTDIR (no system changes)"
+  exit 0
+fi
+
 systemctl daemon-reload
 systemctl enable --now hermes-health.timer hermes-guard.timer hermes-drill.timer
 
@@ -35,6 +46,6 @@ cat <<'EOF'
 
 Test now (each sends one Telegram message):
   sudo systemctl start hermes-health.service
-  sudo systemctl start hermes-resource-guard.service   # silent unless a threshold is crossed
+  sudo systemctl start hermes-guard.service   # silent unless a threshold is crossed
   sudo systemctl start hermes-drill.service
 EOF
