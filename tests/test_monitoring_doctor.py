@@ -237,6 +237,23 @@ esac
         self.assertIn("  WARN  hermes-gateway-watch.timer not enabled (run scripts/install-ops.sh)", out)
         self.assertOneFail("last hermes-gateway-watch run failed", FAILED="hermes-gateway-watch.service")
 
+    def test_outage_or_blindness_that_lasts(self):
+        def ago(days):
+            return int(time.time() - days * 86400)
+
+        for name, line, warning in (
+            ("outage", "300 {} 1 0 0\n", "gateway stopped or cut off from Telegram for {} day(s)"),
+            ("unreadable", "{}\n", "gateway_state.json unreadable for {} day(s): the gateway watch cannot see Telegram"),
+        ):
+            with self.subTest(name):
+                path = f"var/lib/hermes-gateway-watch/{name}"
+                self.box.write(path, line.format(ago(0.9)))
+                self.assertNotIn(warning.split("{}")[0], self.doctor())
+                for days in (1, 12):
+                    self.box.write(path, line.format(ago(days + 0.1)))
+                    self.assertIn(f"  WARN  {warning.format(days)}", self.doctor())
+                (self.box.root / path).unlink()
+
     def test_a_dead_lock_does_not_hide_the_snapshots(self):
         (self.box.root / "dead-lock").touch()
         self.assertIn("  OK    latest snapshot 0h old", self.doctor())
@@ -257,7 +274,8 @@ esac
 
     def test_no_full_check_yet(self):
         last_good = self.box.root / "var/lib/hermes-backup-check/last-good"
-        for name, text in {"cut short": "", "not a time": "soon\n", "missing": None}.items():
+        for name, text in {"cut short": "", "not a time": "soon\n", "in the future": f"{int(time.time()) + 9999}\n",
+                           "missing": None}.items():
             with self.subTest(name):
                 last_good.unlink() if text is None else last_good.write_text(text)
                 self.assertIn("  WARN  whole repository never verified "
