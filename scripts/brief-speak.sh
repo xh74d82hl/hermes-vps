@@ -73,7 +73,7 @@ PY
 # Newest first, and only one that has the package: an update can leave it behind.
 PY_BIN=""
 while IFS= read -r candidate; do
-  "$candidate" -c 'import edge_tts' </dev/null >/dev/null 2>&1 || continue
+  timeout -k 5 20 "$candidate" -c 'import edge_tts' </dev/null >/dev/null 2>&1 || continue
   PY_BIN="$candidate"
   break
 done < <(printf '%s\n' "$HERMES_HOME"/tools/python-*/bin/python3 | sort -rV)
@@ -82,16 +82,22 @@ if [ -z "$PY_BIN" ]; then
   exit 1
 fi
 
+run() { # name, command...: at most a minute, or a voice service that hangs would hold the job
+  local name="$1" rc; shift
+  timeout -k 5 60 "$@" </dev/null >/dev/null 2>"$WORK/err"; rc=$?
+  case "$rc" in
+    0) return ;;
+    124|137) echo "brief-speak: $name gave no answer in 60 s" >&2 ;;
+    *) echo "brief-speak: $name failed: $(tail -n 1 "$WORK/err")" >&2 ;;
+  esac
+  exit 1
+}
+
 # --file, not --text: a process argument is visible to every user on the box.
 printf '%s\n' "$TEXT" > "$WORK/text.txt"
-if ! "$PY_BIN" -m edge_tts --voice "$VOICE" --file "$WORK/text.txt" --write-media "$MP3" >/dev/null 2>"$WORK/err"; then
-  echo "brief-speak: edge-tts failed: $(tail -n 1 "$WORK/err")" >&2
-  exit 1
-fi
-if ! ffmpeg -y -loglevel error -i "$MP3" -c:a libopus -b:a 48k "$OUT" >/dev/null 2>"$WORK/err" || [ ! -s "$OUT" ]; then
-  echo "brief-speak: ffmpeg made no audio: $(tail -n 1 "$WORK/err")" >&2
-  exit 1
-fi
+run edge-tts "$PY_BIN" -m edge_tts --voice "$VOICE" --file "$WORK/text.txt" --write-media "$MP3"
+run ffmpeg ffmpeg -y -loglevel error -i "$MP3" -c:a libopus -b:a 48k "$OUT"
+[ -s "$OUT" ] || { echo "brief-speak: ffmpeg made no audio" >&2; exit 1; }
 # Consume the scratch text: tomorrow's run cannot silently re-speak today's words.
 case "$IN" in /tmp/brief-voice*) rm -f "$IN" ;; esac
 printf 'MEDIA:%s\n' "$OUT"

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -14,7 +15,8 @@ DAY = 24 * 3600
 # Stands in for the gateway's python: `-c` is the import probe, `-m edge_tts` the synthesis.
 FAKE_PYTHON = '''#!/bin/bash
 echo "@NAME@ $*" >> "@BASE@/calls"
-if [ "$1" = -c ]; then exit @PROBE@; fi
+if [ "$1" = -c ]; then [ ! -e "@BASE@/HANG-@NAME@" ] || exec sleep 9; exit @PROBE@; fi
+[ ! -e "@BASE@/HANG-edge-tts" ] || exec sleep 9
 while [ $# -gt 0 ]; do
   case "$1" in
     --file) cp "$2" "@BASE@/spoken"; stat -c %a "$2" > "@BASE@/text-mode" ;;
@@ -24,7 +26,7 @@ while [ $# -gt 0 ]; do
 done
 if [ -e "@BASE@/TTS_FAIL" ]; then echo "Traceback" >&2; echo "NoAudioReceived: no audio" >&2; exit 1; fi
 '''
-FAKE_FFMPEG = '#!/bin/bash\nfor last; do :; done\n[ -e "@BASE@/EMPTY" ] || echo ogg > "$last"\n'
+FAKE_FFMPEG = '#!/bin/bash\n[ ! -e "@BASE@/HANG-ffmpeg" ] || exec sleep 9\nfor last; do :; done\n[ -e "@BASE@/EMPTY" ] || echo ogg > "$last"\n'
 
 
 class Sandbox(unittest.TestCase):
@@ -165,6 +167,35 @@ class Speak(Sandbox):
         (self.base / "TTS_FAIL").touch()
         self.assertFails(self.speak(), "NoAudioReceived")
         self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def impatient(self):
+        """The real `timeout`, with every limit cut to one second. Notes what was asked."""
+        self.executable(self.base / "bin" / "timeout", f'''#!/bin/bash
+echo "$1 $2 $3" >> "@BASE@/limits"
+shift 3
+exec {shutil.which("timeout")} 1 "$@"
+''')
+
+    def test_a_tool_that_hangs_is_a_failure_that_says_so(self):
+        self.interpreter("3.14.9+1")
+        self.impatient()
+        for what in ("edge-tts", "ffmpeg"):
+            with self.subTest(what):
+                (self.base / f"HANG-{what}").touch()
+                began = time.monotonic()
+                self.assertFails(self.speak(), f"{what} gave no answer in 60 s")
+                self.assertLess(time.monotonic() - began, 7)
+                self.assertEqual(list(self.scratch.iterdir()), [])
+                (self.base / f"HANG-{what}").unlink()
+        self.assertEqual(set((self.base / "limits").read_text().splitlines()), {"-k 5 20", "-k 5 60"})
+
+    def test_an_interpreter_that_hangs_is_skipped(self):
+        self.interpreter("3.14.9+1")
+        self.interpreter("3.15.0+1")
+        (self.base / "HANG-3.15.0+1").touch()
+        self.impatient()
+        self.assertEqual(self.speak().returncode, 0)
+        self.assertIn("3.14.9+1 -m edge_tts", (self.base / "calls").read_text())
 
     def test_missing_audio_or_text_is_a_failure(self):
         self.interpreter("3.14.9+1")

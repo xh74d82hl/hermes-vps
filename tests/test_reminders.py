@@ -123,7 +123,8 @@ def _rfc3339_due(day):
 # Stands in for the gateway's python: `-c` is the import probe, `-m edge_tts` the synthesis.
 FAKE_PYTHON = '''#!/bin/bash
 echo "@NAME@ $*" >> "@BASE@/voice.calls"
-if [ "$1" = -c ]; then exit @PROBE@; fi
+if [ "$1" = -c ]; then [ ! -e "@BASE@/HANG-@NAME@" ] || exec sleep 9; exit @PROBE@; fi
+[ ! -e "@BASE@/HANG-edge" ] || exec sleep 9
 while [ $# -gt 0 ]; do
   case "$1" in
     --file) cp "$2" "@BASE@/spoken"; stat -c %a "$2" > "@BASE@/text-mode" ;;
@@ -133,7 +134,7 @@ while [ $# -gt 0 ]; do
 done
 [ ! -e "@BASE@/TTS_FAIL" ]
 '''
-FAKE_FFMPEG = '#!/bin/bash\nfor last; do :; done\necho ogg > "$last"\n'
+FAKE_FFMPEG = '#!/bin/bash\n[ ! -e "@BASE@/HANG-ffmpeg" ] || exec sleep 9\nfor last; do :; done\necho ogg > "$last"\n'
 
 # The table exactly as the previous version created it: the live database is this one.
 OLD_SCHEMA = """
@@ -181,8 +182,8 @@ class Sandbox(unittest.TestCase):
                         PYTHONDONTWRITEBYTECODE="1")
         self.env.pop("HERMES_REMIND_DELIVER", None)
 
-    def run_cli(self, *args):
-        return subprocess.run([sys.executable, str(SCRIPT), *args],
+    def run_cli(self, *args, script=SCRIPT):
+        return subprocess.run([sys.executable, str(script), *args],
                               capture_output=True, text=True, env=self.env)
 
     def ok(self, *args):
@@ -372,6 +373,37 @@ class Voice(Sandbox):
         (self.home / "tools" / "python-3.16.0+1" / "bin" / "python3").chmod(0o644)  # half an update
         self.assertIn("MEDIA:", self.ok("fire", self.rid))
         self.assertTrue((self.base / "voice.calls").read_text().splitlines()[-1].startswith("3.14.10+1 -m edge_tts"))
+
+    def impatient(self):
+        """The real script with its time limits, in seconds, cut to one."""
+        text, cut = re.subn(r"(?m)^(PROBE|VOICE)_SECONDS = (?:20|60)$", r"\1_SECONDS = 1", SCRIPT.read_text())
+        self.assertEqual(cut, 2)
+        copy = self.base / "hermes-remind.py"
+        copy.write_text(text)
+        return copy
+
+    def test_a_voice_that_hangs_does_not_hold_the_reminder(self):
+        self.interpreter("3.14.9+1")
+        script = self.impatient()
+        for what in ("edge", "ffmpeg", "3.14.9+1"):
+            with self.subTest(what):
+                self.sql("UPDATE reminders SET status='pending'")
+                self.flag(f"HANG-{what}")
+                began = time.monotonic()
+                proc = self.run_cli("fire", self.rid, script=script)
+                self.assertLess(time.monotonic() - began, 7)
+                self.assertEqual(proc.returncode, 0)
+                self.assertRegex(proc.stdout, r"— chiamare il dentista\n\(audio non disponibile\)\n$")
+                self.assertNotIn("dentista", proc.stderr)
+                self.assertNotEqual(proc.stderr, "")
+                self.assertEqual(list(self.scratch.iterdir()), [])
+                self.unflag(f"HANG-{what}")
+
+    def test_an_interpreter_that_hangs_is_skipped(self):
+        self.interpreter("3.14.9+1")
+        self.interpreter("3.15.0+1")
+        self.flag("HANG-3.15.0+1")
+        self.assertIn("MEDIA:", self.run_cli("fire", self.rid, script=self.impatient()).stdout)
 
     def test_failed_synthesis_keeps_the_text_and_cleans_up(self):
         self.interpreter("3.14.9+1")
