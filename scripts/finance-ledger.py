@@ -343,19 +343,28 @@ def bucket_for(amount: float, merchant: str) -> str:
 # --------------------------------------------------------------------------- db
 
 
-V2_VIEW = """
+# A purchase shows what its merchant says, 'Da classificare' included. The other rows have a
+# category by nature: the merchant's default must not hide it, only a choice replaces it.
+CATEGORY_SQL = """COALESCE(
+           (SELECT category FROM merchant m WHERE m.key = f.merchant_key
+              AND (f.bucket = 'purchase' OR m.category <> 'Da classificare')),
+           NULLIF(f.category, 'Da classificare'),
+           CASE f.bucket WHEN 'income' THEN 'Entrate' WHEN 'refund' THEN 'Rimborsi'
+             WHEN 'transfer' THEN 'Trasferimenti' WHEN 'internal' THEN 'Trasferimenti'
+             ELSE f.category END)"""
+
+V2_VIEW = f"""
 CREATE VIEW IF NOT EXISTS txn AS
   SELECT f.id, f.statement_id, f.product, f.date, f.amount, f.balance_after,
          f.amount_printed, f.check_ok, f.merchant_raw, f.merchant_key,
-         COALESCE((SELECT category FROM merchant m WHERE m.key = f.merchant_key), f.category)
-           AS category,
+         {CATEGORY_SQL} AS category,
          f.bucket, f.note, f.bank_status
   FROM fact_stmt f
   WHERE f.bucket <> 'duplicate'
   UNION ALL
   SELECT f.id, 'bank', f.product, f.date, f.amount, NULL, NULL, 1,
          f.merchant_raw, f.merchant_key,
-         COALESCE((SELECT category FROM merchant m WHERE m.key = f.merchant_key), f.category),
+         {CATEGORY_SQL},
          f.bucket, f.note, f.bank_status
   FROM fact_feed f
   WHERE f.bucket <> 'duplicate'

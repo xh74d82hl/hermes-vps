@@ -568,5 +568,41 @@ class ReportTest(LedgerCase):
                 self.assertEqual(self.cli("report", "--month", month)[0], 1)
 
 
+class CategoryTest(LedgerCase):
+    def setUp(self):
+        super().setUp()
+        self.new_db()
+
+    def categories(self):
+        return {r["id"].split(":")[0]: r["category"] for r in
+                json.loads(self.ok("query", "SELECT id, category FROM txn"))}
+
+    def test_other_flows_show_their_own_category(self):
+        for table in ("fact_stmt", "fact_feed"):
+            for bucket, category in (("income", "Entrate"), ("transfer", "Trasferimenti"),
+                                     ("internal", "Trasferimenti"), ("refund", "Rimborsi")):
+                # the first row of a merchant was stored with its category, the later ones
+                # with the merchant's default
+                for n, stored in enumerate((category, "Da classificare")):
+                    with self.subTest(table=table, bucket=bucket, stored=stored):
+                        ref = f"{table}-{bucket}-{n}"
+                        self.row(table, ref, "conto", "2030-01-05", 10.0 + n, f"Nome {bucket}",
+                                 bucket=bucket, category=stored)
+                        self.assertEqual(self.categories()[ref], category)
+
+    def test_a_merchant_category_someone_chose_still_wins(self):
+        self.stmt_row("g", "conto", "2030-01-05", -10.0, "Persona Prova", bucket="transfer",
+                      category="Trasferimenti", merchant="Regali")
+        self.assertEqual(self.categories(), {"g": "Regali"})
+
+    def test_purchases_do_not_change(self):
+        # a label removed from the merchant must not come back from the row
+        self.stmt_row("a", "conto", "2030-01-05", -10.0, "Uno Prova", category="Spesa")
+        self.stmt_row("b", "conto", "2030-01-05", -11.0, "Due Prova", merchant="Salute")
+        self.feed_row("c", "conto", "2030-02-05", -12.0, "Uno Prova", category="Spesa")
+        self.assertEqual(self.categories(),
+                         {"a": "Da classificare", "b": "Salute", "c": "Da classificare"})
+
+
 if __name__ == "__main__":
     unittest.main()
