@@ -7,7 +7,8 @@ One line per item. Open work is in `TODO.md`. Counts only: this repo is public.
 - Audit and repair of the box: monitoring, backup, installers and drift check, reminders, voice and
   morning brief, ledger checks, docs. Ledger data corrected (8 bank rows moved to the Pocket, 1
   transfer restored, 5 ids cleaned): October and November reconcile. Fail2ban bans again, kernel
-  updated, start at boot tested, restore drill passed. Branch `agents/audit_repair`.
+  updated, start at boot tested, restore drill passed (run by hand, so it is not in the journal of
+  the drill timer). Branch `agents/audit_repair`.
 - Hermes updated from 0.22.5 to 1.1.0 after a rehearsal on an isolated copy. The Google skill is no
   longer bundled upstream and now lives here with its installer. Fallback provider tested: it answers.
 - `~/jobs` is in the backup, `finance-ledger serve` is gone, and installers write below the agent's
@@ -15,3 +16,5 @@ One line per item. Open work is in `TODO.md`. Counts only: this repo is public.
 - Morning brief: one command reads every calendar, and the text fits a personal account. The hosted
   connectors of Hermes 1.x are off: the agent asked those about the calendar instead of our skill.
 - Older bar rows stay under `Bar e ristoranti`: owner's decision.
+- Second review passed. Its findings are fixed: shop categories that contradicted the policy, a voice
+  brief that stayed silent on a fault, missing tests, wrong lines in the docs.
