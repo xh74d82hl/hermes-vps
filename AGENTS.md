@@ -10,7 +10,7 @@ holds the install and operations scripts; the agent's data lives outside it, on 
 
 Open work lives in `TODO.md` (read it at session start, update it at session end).
 
-- VPS: SSH alias `agent`, logs in as the admin user, agent user `hermes` (no sudo, no docker).
+- VPS: SSH alias `agent` (logs in as the admin user), agent user `hermes` (no sudo, no docker).
 - Deployed copy of this repo: `/opt/hermes-vps` (git clone, pulls as the admin user).
 - Public repo: `github.com/xh74d82hl/hermes-vps`. Nothing personal goes in it.
 
