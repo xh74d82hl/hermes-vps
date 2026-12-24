@@ -1,0 +1,200 @@
+"""finance-ledger, driven through its command line on synthetic databases.
+
+Every name, amount and date here is invented. The network is never reached: the bank is
+replaced at `_eb_get`, the PDF reader by a fake `pdftotext` that prints a text file.
+"""
+
+import contextlib
+import datetime
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import sqlite3
+import sys
+import tempfile
+import unittest
+import warnings
+from pathlib import Path
+from unittest import mock
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "finance-ledger.py"
+TODAY = datetime.date(2030, 3, 20)
+
+
+class Today(datetime.date):
+    @classmethod
+    def today(cls):
+        return cls(TODAY.year, TODAY.month, TODAY.day)
+
+
+class LedgerCase(unittest.TestCase):
+    """A throwaway home, a fresh copy of the module, a fixed today."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="finance-test-"))
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home),
+                                           "HERMES_HOME": str(self.home / ".hermes")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.dir = self.home / ".hermes" / "finance"
+        self.db = self.dir / "finance.db"
+        # main() leaves its connection to the end of the process, which here never comes
+        warnings.simplefilter("ignore", ResourceWarning)
+        no_cache = mock.patch.object(sys, "dont_write_bytecode", True)
+        no_cache.start()
+        self.addCleanup(no_cache.stop)
+        spec = importlib.util.spec_from_file_location("finance_ledger", SCRIPT)
+        self.ledger = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(sys.modules, {"finance_ledger": self.ledger}):
+            spec.loader.exec_module(self.ledger)
+        self.ledger.date = Today
+
+    def cli(self, *argv):
+        """Run one command; returns (exit code, stdout, stderr)."""
+        out, err = io.StringIO(), io.StringIO()
+        code = 0
+        with mock.patch.object(sys, "argv", ["finance-ledger", *map(str, argv)]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                self.ledger.main()
+            except SystemExit as exc:
+                if isinstance(exc.code, str):       # what the interpreter would do
+                    print(exc.code, file=sys.stderr)
+                    code = 1
+                else:
+                    code = exc.code or 0
+        return code, out.getvalue(), err.getvalue()
+
+    def ok(self, *argv):
+        code, out, err = self.cli(*argv)
+        self.assertEqual(code, 0, err)
+        return out
+
+    # -- arranging a database
+
+    def sql(self, statement, args=()):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.db)
+        try:
+            rows = conn.execute(statement, args).fetchall()
+            conn.commit()
+            return rows
+        finally:
+            conn.close()
+
+    def new_db(self):
+        self.ledger.connect(self.db).close()
+
+    def statement(self, start, end, summary, sid="s1", reconciled=1, partial=0):
+        """summary: {product: (opening, closing)}; None stores a statement without it."""
+        text = None
+        if summary is not None:
+            text = json.dumps({p: {"opening": o, "out": max(o - c, 0), "into": max(c - o, 0),
+                                   "closing": c} for p, (o, c) in summary.items()})
+            for product in summary:
+                self.sql("INSERT INTO product_cover VALUES (?,?) ON CONFLICT(product) DO UPDATE"
+                         " SET covered_until=MAX(covered_until, excluded.covered_until)",
+                         (product, end))
+        self.sql("INSERT INTO statement (id, filename, imported_at, period_start, period_end,"
+                 " partial, reconciled, rows, seen, problems, summary)"
+                 " VALUES (?,?,?,?,?,?,?,0,0,'',?)",
+                 (sid, f"{sid}.pdf", end, start, end, partial, reconciled, text))
+
+    def row(self, table, uuid, product, day, amount, name="Emporio Prova", bucket="purchase",
+            category="Da classificare", sid="s1", merchant=None, note=None):
+        """One ledger row. merchant: category to store for the merchant, if any."""
+        key = self.ledger.merchant_key(name)
+        self.sql(f"INSERT INTO {table} (id, statement_id, product, date, amount, merchant_raw,"
+                 " merchant_key, category, bucket, note) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                 (f"{uuid}:{product}", sid if table == "fact_stmt" else "bank", product, day,
+                  amount, name, key, category, bucket, note))
+        self.sql("INSERT OR IGNORE INTO merchant (key, name) VALUES (?,?)", (key, name))
+        if merchant:
+            self.sql("UPDATE merchant SET category=?, confidence=1 WHERE key=?", (merchant, key))
+
+    def stmt_row(self, *args, **kw):
+        self.row("fact_stmt", *args, **kw)
+
+    def feed_row(self, *args, **kw):
+        self.row("fact_feed", *args, **kw)
+
+    def account(self, kind, balance, source="api", updated="2030-03-20T08:30:00+01:00"):
+        self.sql("INSERT INTO account (uid, name, kind, iban_last4, balance, balance_source,"
+                 " currency, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                 (f"uid-{kind}", "Persona Inventata", kind, "0000", balance, source, "EUR", updated))
+
+    def dump(self, *tables):
+        return {t: self.sql(f"SELECT * FROM {t} ORDER BY 1") for t in tables}
+
+
+# The view exactly as the version before this change stored it on the box.
+OLD_VIEW = """
+CREATE VIEW IF NOT EXISTS txn AS
+  SELECT f.id, f.statement_id, f.product, f.date, f.amount, f.balance_after,
+         f.amount_printed, f.check_ok, f.merchant_raw, f.merchant_key,
+         COALESCE((SELECT category FROM merchant m WHERE m.key = f.merchant_key), f.category)
+           AS category,
+         f.bucket, f.note, f.bank_status
+  FROM fact_stmt f
+  WHERE f.bucket <> 'duplicate'
+  UNION ALL
+  SELECT f.id, 'bank', f.product, f.date, f.amount, NULL, NULL, 1,
+         f.merchant_raw, f.merchant_key,
+         COALESCE((SELECT category FROM merchant m WHERE m.key = f.merchant_key), f.category),
+         f.bucket, f.note, f.bank_status
+  FROM fact_feed f
+  WHERE f.bucket <> 'duplicate'
+"""
+
+READ_COMMANDS = [("check",), ("periods",), ("pending",), ("review",), ("audit",), ("list",),
+                 ("query", "SELECT COUNT(*) n FROM txn"), ("insights",), ("subscriptions",),
+                 ("anomalies",)]
+
+
+class SchemaTest(LedgerCase):
+    def test_a_fresh_database_opens(self):
+        self.assertEqual(json.loads(self.ok("list")), [])
+        self.assertEqual(self.db.stat().st_mode & 0o777, 0o600)
+
+    def test_read_commands_leave_the_database_alone(self):
+        self.new_db()
+        self.stmt_row("a1", "conto", "2030-01-10", -12.0)
+        before = hashlib.sha256(self.db.read_bytes()).hexdigest()
+        # a directory without write permission also refuses a journal file
+        self.dir.chmod(0o500)
+        self.addCleanup(self.dir.chmod, 0o700)
+        for command in READ_COMMANDS:
+            with self.subTest(command=command[0]):
+                self.ok(*command)
+                self.assertEqual(hashlib.sha256(self.db.read_bytes()).hexdigest(), before)
+
+    def test_write_commands_do_not_rebuild_a_current_schema(self):
+        self.new_db()
+        before = self.sql("PRAGMA schema_version")
+        self.ok("mark-asked", "nessuno")
+        self.assertEqual(self.sql("PRAGMA schema_version"), before)
+
+    def test_first_run_after_an_upgrade_replaces_the_view_and_no_row(self):
+        self.new_db()
+        self.stmt_row("a1", "conto", "2030-01-10", -12.0)
+        self.feed_row("b1", "conto", "2030-02-10", -7.0)
+        self.sql("DROP VIEW txn")
+        self.sql(OLD_VIEW)
+        rows = self.dump("fact_stmt", "fact_feed", "merchant", "product_cover")
+        self.ok("check")
+        stored = self.sql("SELECT sql FROM sqlite_master WHERE name='txn'")[0][0]
+        self.assertIn("covered_until", stored)
+        self.assertEqual(self.dump("fact_stmt", "fact_feed", "merchant", "product_cover"), rows)
+        # and only once
+        version = self.sql("PRAGMA schema_version")
+        self.ok("check")
+        self.assertEqual(self.sql("PRAGMA schema_version"), version)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -421,8 +421,8 @@ def ensure_v2(conn: sqlite3.Connection) -> None:
                              " ON CONFLICT(product) DO UPDATE SET covered_until="
                              " MAX(covered_until, excluded.covered_until)", (row["product"], end))
         conn.execute("ALTER TABLE txn RENAME TO txn_v1")
-    conn.execute("DROP VIEW IF EXISTS txn")
-    conn.executescript(V2_VIEW)
+    # one transaction: a reader never finds the view missing
+    conn.executescript("BEGIN IMMEDIATE; DROP VIEW IF EXISTS txn;" + V2_VIEW + "COMMIT;")
     conn.executescript("""
         CREATE INDEX IF NOT EXISTS fact_stmt_date ON fact_stmt(date);
         CREATE INDEX IF NOT EXISTS fact_feed_date ON fact_feed(date);
@@ -431,16 +431,59 @@ def ensure_v2(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+# what the commands rely on: anything missing means a new or an older database
+NEEDED_COLUMNS = {
+    "statement": {"seen", "summary"}, "merchant": {"asked_at", "ateco", "source"},
+    "account": {"balance_source", "label"}, "fact_stmt": {"bank_status"},
+    "fact_feed": {"bank_status"}, "product_cover": {"covered_until"}, "period": {"note"},
+}
+NEEDED_INDEXES = {"fact_stmt_date", "fact_feed_date", "fact_feed_merchant"}
+
+
+def schema_current(conn: sqlite3.Connection) -> bool:
+    for table, needed in NEEDED_COLUMNS.items():
+        if needed - {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            return False
+    stored = {r["name"]: r["sql"] for r in conn.execute("SELECT name, sql FROM sqlite_master")}
+    # sqlite stores the statement without IF NOT EXISTS and without the final semicolon
+    flat = lambda sql: " ".join(sql.replace("IF NOT EXISTS ", "").split()).rstrip("; ")
+    return NEEDED_INDEXES <= set(stored) and flat(stored.get("txn") or "") == flat(V2_VIEW)
+
+
+def connect_ro(path: Path) -> sqlite3.Connection:
+    """For the commands that only read: the file cannot change under them.
+
+    A missing or older schema is migrated once, through connect(), before reopening.
+    """
+    def open_ro() -> sqlite3.Connection:
+        conn = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        return conn
+
+    try:
+        conn = open_ro()
+        if schema_current(conn):
+            return conn
+        conn.close()
+    except sqlite3.OperationalError:
+        pass      # no file yet, or an interrupted write left a journal only a writer can replay
+    connect(path).close()
+    return open_ro()
+
+
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     try:
-        path.chmod(0o600)      # transactions are personal data
+        if path.stat().st_mode & 0o077:
+            path.chmod(0o600)      # transactions are personal data
     except OSError:
         pass
     conn.row_factory = sqlite3.Row
+    if schema_current(conn):
+        return conn
     conn.executescript(SCHEMA)
-    ensure_v2(conn)
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(merchant)")}
     stmt_cols = {r["name"] for r in conn.execute("PRAGMA table_info(statement)")}
     for column, decl in (("seen", "INTEGER NOT NULL DEFAULT 0"), ("summary", "TEXT")):
@@ -457,6 +500,7 @@ def connect(path: Path) -> sqlite3.Connection:
         if column not in cols:
             conn.execute(f"ALTER TABLE merchant ADD COLUMN {column} TEXT")
     conn.commit()
+    ensure_v2(conn)      # last: it copies whole rows, so the old table needs every column
     return conn
 
 
@@ -1831,6 +1875,10 @@ def report(conn: sqlite3.Connection, out: Path, month: str = "") -> dict:
 DEFAULT_DB = Path.home() / ".hermes" / "finance" / "finance.db"
 DEFAULT_OUT = Path.home() / ".hermes" / "finance" / "dashboard.html"
 
+# `known` is not here: it writes its export file
+READ_COMMANDS = {"check", "periods", "pending", "review", "audit", "list", "query",
+                 "insights", "subscriptions", "anomalies"}
+
 
 def main() -> None:
     p = argparse.ArgumentParser(prog="finance-ledger")
@@ -1972,7 +2020,7 @@ def main() -> None:
                    else search_web(a.query, a.limit))
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return
-    conn = connect(a.db)
+    conn = connect_ro(a.db) if a.cmd in READ_COMMANDS else connect(a.db)
 
     if a.cmd == "ingest":
         results = [ingest(conn, pdf) for pdf in a.pdfs]
