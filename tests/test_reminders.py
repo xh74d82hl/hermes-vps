@@ -4,10 +4,12 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,7 +18,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "hermes-remind.py"
 
 # Flags are files in the sandbox, so a test can switch a failure on and off between calls.
 FAKE_HERMES = '''#!@PY@ -B
-import json, sqlite3, sys, uuid
+import json, sqlite3, subprocess, sys, time, uuid
 from pathlib import Path
 base = Path(__file__).resolve().parents[1]
 home = base / "home"
@@ -50,7 +52,14 @@ if args[:2] == ["cron", "create"]:
     fail = base / "FAIL_CREATE"
     if fail.exists() and fail.read_text() in ("", name):
         sys.exit("gateway: boom")
+    while (base / "HANG_CREATE").exists():
+        time.sleep(0.02)
     save(load() + [{"id": uuid.uuid4().hex[:8], "name": name, "next_run_at": args[2]}])
+    during = base / "FIRE_DURING_CREATE"
+    if during.exists():  # the clock beats us: the job rings before `cron create` returns
+        rung = subprocess.run([sys.executable, during.read_text(), "fire", name.split(":")[1]],
+                              capture_output=True, text=True)
+        (base / "rung").write_text(rung.stdout + rung.stderr)
 elif args[:2] == ["cron", "remove"]:
     if (base / "FAIL_REMOVE").exists():
         sys.exit("remove: boom")
@@ -61,7 +70,7 @@ elif args[:2] == ["cron", "remove"]:
 '''
 
 FAKE_GOOGLE = '''
-import json, sys
+import json, sys, time
 from pathlib import Path
 base = Path(__file__).resolve().parents[5]
 
@@ -74,6 +83,10 @@ class Call:
     def __init__(self, path, kwargs):
         self.path, self.kwargs = path, kwargs
     def execute(self):
+        with (base / "google.calls").open("a") as log:
+            log.write(self.path + "\\n")
+        while (base / "GOOGLE_HANG").exists():
+            time.sleep(0.02)
         if (base / "GOOGLE_FAIL").exists():
             raise RuntimeError("invalid_grant: Token has been expired or revoked")
         if (base / "GOOGLE_EXIT").exists():
@@ -106,6 +119,21 @@ def _tasks_service():
 def _rfc3339_due(day):
     return day + "T00:00:00.000Z"
 '''
+
+# Stands in for the gateway's python: `-c` is the import probe, `-m edge_tts` the synthesis.
+FAKE_PYTHON = '''#!/bin/bash
+echo "@NAME@ $*" >> "@BASE@/voice.calls"
+if [ "$1" = -c ]; then exit @PROBE@; fi
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --file) cp "$2" "@BASE@/spoken"; stat -c %a "$2" > "@BASE@/text-mode" ;;
+    --write-media) echo mp3 > "$2" ;;
+  esac
+  shift
+done
+[ ! -e "@BASE@/TTS_FAIL" ]
+'''
+FAKE_FFMPEG = '#!/bin/bash\nfor last; do :; done\necho ogg > "$last"\n'
 
 # The table exactly as the previous version created it: the live database is this one.
 OLD_SCHEMA = """
@@ -161,6 +189,21 @@ class Sandbox(unittest.TestCase):
         proc = self.run_cli(*args)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return proc.stdout
+
+    def kill_when(self, reached, *args):
+        """Run the CLI and SIGKILL it with its children as soon as `reached()` holds."""
+        proc = subprocess.Popen([sys.executable, str(SCRIPT), *args], env=self.env, start_new_session=True,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 30
+            while not reached():
+                self.assertIsNone(proc.poll(), "finished before the kill")
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
 
     def flag(self, name, content=""):
         (self.base / name).write_text(content)
@@ -286,6 +329,61 @@ class Fire(Sandbox):
         self.assertIn("edge-tts", proc.stderr)
 
 
+class Voice(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.scratch = self.base / "scratch"
+        self.scratch.mkdir()
+        self.env["TMPDIR"] = str(self.scratch)
+        self.executable(self.base / "bin" / "ffmpeg", FAKE_FFMPEG)
+        # The path is fixed in /tmp, where Hermes reads it: an id of our own keeps runs apart.
+        self.rid = f"r-test-{os.getpid()}"
+        self.ogg = Path(f"/tmp/hermes-remind-{self.rid}.ogg")
+        self.addCleanup(self.ogg.unlink, missing_ok=True)
+        self.add(self.rid, "chiamare il dentista", local(), voice=1)
+
+    def executable(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.replace("@BASE@", str(self.base)))
+        path.chmod(0o755)
+
+    def interpreter(self, version, probe="0"):
+        self.executable(self.home / "tools" / f"python-{version}" / "bin" / "python3",
+                        FAKE_PYTHON.replace("@NAME@", version).replace("@PROBE@", probe))
+
+    def test_text_and_audio_stay_private(self):
+        self.interpreter("3.14.9+1")
+        self.ogg.write_text("the previous ring, made by the old version")
+        self.ogg.chmod(0o664)
+        out = self.ok("fire", self.rid).splitlines()
+        self.assertEqual(out[1:], [f"MEDIA:{self.ogg}"])
+        self.assertEqual(self.ogg.read_text(), "ogg\n")
+        self.assertEqual(self.ogg.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.base / "spoken").read_text(), "chiamare il dentista")
+        self.assertEqual((self.base / "text-mode").read_text().strip(), "600")
+        self.assertNotIn("dentista", (self.base / "voice.calls").read_text())  # argv is world-readable
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_newest_interpreter_that_works_wins(self):
+        self.interpreter("3.14.9+1")
+        self.interpreter("3.14.10+1")
+        self.interpreter("3.15.0+1", probe="1")
+        self.interpreter("3.16.0+1")
+        (self.home / "tools" / "python-3.16.0+1" / "bin" / "python3").chmod(0o644)  # half an update
+        self.assertIn("MEDIA:", self.ok("fire", self.rid))
+        self.assertTrue((self.base / "voice.calls").read_text().splitlines()[-1].startswith("3.14.10+1 -m edge_tts"))
+
+    def test_failed_synthesis_keeps_the_text_and_cleans_up(self):
+        self.interpreter("3.14.9+1")
+        (self.base / "TTS_FAIL").touch()
+        proc = self.run_cli("fire", self.rid)
+        self.assertEqual(proc.returncode, 0)
+        self.assertRegex(proc.stdout, r"— chiamare il dentista\n\(audio non disponibile\)\n$")
+        self.assertNotIn("dentista", proc.stderr)
+        self.assertFalse(self.ogg.exists())
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+
 class New(Sandbox):
     def test_failed_create_exits_1_with_the_same_output(self):
         self.flag("FAIL_CREATE")
@@ -301,6 +399,42 @@ class New(Sandbox):
         proc = self.run_cli("new", "--text", "delta", "--at", "in 1h", "--mirror", "none", "--json")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("boom", json.loads(proc.stdout)["error"])
+
+    def test_killed_while_cron_runs_is_repaired_by_reconcile(self):
+        self.sql("SELECT 1")
+        self.flag("HANG_CREATE")
+        self.kill_when(lambda: self.log("hermes.log"),
+                       "new", "--text", "delta", "--at", "in 2h", "--id", "r-aaaa")
+        self.unflag("HANG_CREATE")
+        self.assertEqual((self.row("r-aaaa")["status"], self.jobs()), ("unscheduled", []))
+        # No copy was made either: Google never shows a reminder that has no alarm yet.
+        self.assertFalse((self.base / "google.calls").exists())
+        self.assertIn("1 promemoria sistemati", self.ok("reconcile"))
+        self.assertEqual(self.row("r-aaaa")["status"], "pending")
+        self.assertEqual(len(self.jobs()), 1)
+
+    def test_killed_while_google_hangs_still_rings(self):
+        self.flag("GOOGLE_HANG")
+        self.kill_when((self.base / "google.calls").exists,
+                       "new", "--text", "delta", "--at", "in 2h", "--id", "r-aaaa")
+        self.unflag("GOOGLE_HANG")
+        self.assertEqual(self.row("r-aaaa")["status"], "pending")
+        self.assertEqual([j["name"] for j in self.jobs()], ["remind:r-aaaa"])
+        self.assertIn("0 promemoria sistemati", self.ok("reconcile"))
+
+    def test_a_short_reminder_that_rings_during_cron_create_rings_once(self):
+        self.flag("FIRE_DURING_CREATE", str(SCRIPT))
+        self.ok("new", "--text", "togliere la pasta", "--at", "in 1m", "--mirror", "none", "--id", "r-aaaa")
+        self.assertRegex((self.base / "rung").read_text(), r"^Promemoria \d\d:\d\d — togliere la pasta\n$")
+        self.assertEqual(self.row("r-aaaa")["status"], "fired")
+        self.assertEqual(self.ok("fire", "r-aaaa"), "")
+
+    def test_both_failures_do_not_promise_a_ring(self):
+        self.flag("FAIL_CREATE")
+        self.flag("GOOGLE_FAIL")
+        lines = self.run_cli("new", "--text", "delta", "--at", "in 1h").stdout.splitlines()
+        self.assertEqual(lines[1], "Attenzione: copia Google Calendar non creata (login Google scaduto).")
+        self.assertTrue(lines[2].startswith(ERROR_LINE))
 
     def test_missing_hermes_is_reported_not_raised(self):
         self.hermes.unlink()
@@ -356,6 +490,18 @@ class New(Sandbox):
         proc = self.run_cli("new", "--text", "delta", "--at", "domani alle 9", "--mirror", "none")
         self.assertEqual(proc.returncode, 1)
         self.assertEqual(len(proc.stderr.splitlines()), 1, proc.stderr)
+
+
+class List(Sandbox):
+    def test_a_reminder_without_an_alarm_is_shown_and_marked(self):
+        at = local(hours=2)
+        self.add("r-aaaa", "chiamare alfa", at, "unscheduled")
+        self.add("r-bbbb", "pagare beta", at)
+        self.add("r-cccc", "vecchio gamma", at, "cancelled")
+        when = f"{at:%Y-%m-%dT%H:%M}"
+        self.assertEqual(self.ok("list").splitlines(), [
+            f"? r-aaaa  {when}  chiamare alfa  [unscheduled, none]  NON SUONA: hermes-remind reconcile",
+            f"· r-bbbb  {when}  pagare beta  [pending, none]"])
 
 
 class Reconcile(Sandbox):

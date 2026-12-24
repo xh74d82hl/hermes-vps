@@ -98,6 +98,8 @@ expired Google login), send that line too: it already says the reminder still
 fires on Telegram and only the calendar/task copy is missing. If it prints
 `Errore: ...`, say the opposite, clearly: it is **not** scheduled (exit code 1).
 Do not run `new` again, that makes a second reminder: `hermes-remind reconcile` retries it.
+The same goes for a `new` that was cut off before it printed anything: look at
+`hermes-remind list` first.
 
 ## Afterwards
 
@@ -113,7 +115,9 @@ Each of these prints one human line — `fatto: <testo>`, `posticipato a <quando
   If it prints `Errore: ...` the new time is saved but nothing will ring: run
   `hermes-remind reconcile` once, and if that reports `non riusciti` tell the user.
 - "annulla", "lascia perdere" → `hermes-remind rm <ref>`.
-- "che promemoria ho?", "cosa devo fare oggi?" → `hermes-remind list`.
+- "che promemoria ho?", "cosa devo fare oggi?" → `hermes-remind list`. A line that ends with
+  `NON SUONA` is saved but has no alarm: run `hermes-remind reconcile` once, list again, and
+  tell the user about any line that still says so.
 
 The Google copy follows: `snooze` moves the event or the task, `rm` deletes it, `done`
 completes the task and deletes an event that is still in the future. If Google refuses,

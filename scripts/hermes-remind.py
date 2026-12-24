@@ -38,6 +38,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -377,6 +378,13 @@ def remove_job(rid: str) -> None:
         pass  # `fire` stays silent for a closed row, so a leftover job is only clutter
 
 
+def mark_scheduled(conn: sqlite3.Connection, rid: str, job: str) -> None:
+    # The status check keeps a 'fired' or 'done' that arrived while cron was busy.
+    conn.execute("UPDATE reminders SET job_id=?, status='pending' WHERE id=? AND status='unscheduled'",
+                 (job, rid))
+    conn.commit()
+
+
 def schedule(conn: sqlite3.Connection, row, at: datetime, deliver: str) -> bool:
     """Give an existing row a fresh cron job. True when it is really scheduled.
 
@@ -397,10 +405,7 @@ def schedule(conn: sqlite3.Connection, row, at: datetime, deliver: str) -> bool:
         conn.execute("UPDATE reminders SET note=? WHERE id=?", (str(exc)[:300], rid))
         conn.commit()
         return False
-    # The status check keeps a 'fired' or 'done' that arrived while cron was busy.
-    conn.execute("UPDATE reminders SET job_id=?, status='pending' WHERE id=? AND status='unscheduled'",
-                 (job, rid))
-    conn.commit()
+    mark_scheduled(conn, rid, job)
     return True
 
 
@@ -441,11 +446,16 @@ def drop_wrapper(rid: str) -> None:
 
 
 def tts_python() -> str:
-    candidates = sorted((HERMES_HOME / "tools").glob("python-*/bin/python3"), reverse=True)
+    """Newest first, and only one that has the package: an update can leave it behind."""
+    candidates = sorted((HERMES_HOME / "tools").glob("python-*/bin/python3"), reverse=True,
+                        key=lambda p: [int(n) for n in re.findall(r"\d+", p.parents[1].name)])
     for cand in candidates:
-        probe = subprocess.run(
-            [str(cand), "-c", "import edge_tts"], capture_output=True
-        )
+        try:
+            probe = subprocess.run(
+                [str(cand), "-c", "import edge_tts"], capture_output=True
+            )
+        except OSError:
+            continue  # half an update: there, but it does not start
         if probe.returncode == 0:
             return str(cand)
     raise RuntimeError("edge-tts non trovato (esegui scripts/install-voice.sh)")
@@ -453,19 +463,23 @@ def tts_python() -> str:
 
 def synth_voice(rid: str, text: str) -> str:
     py = tts_python()
-    mp3 = Path("/tmp") / f"hermes-remind-{rid}.mp3"
-    ogg = Path("/tmp") / f"hermes-remind-{rid}.ogg"
-    subprocess.run(
-        [py, "-m", "edge_tts", "--voice", DEFAULT_VOICE, "--text", text,
-         "--write-media", str(mp3)],
-        check=True, capture_output=True,
-    )
-    subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp3),
-         "-c:a", "libopus", "-b:a", "48k", str(ogg)],
-        check=True, capture_output=True,
-    )
-    mp3.unlink(missing_ok=True)
+    ogg = Path("/tmp") / f"hermes-remind-{rid}.ogg"  # Hermes reads it from here
+    os.umask(0o077)  # text and audio are personal: nobody else on the box may read them
+    ogg.unlink(missing_ok=True)  # a snoozed reminder rings again, and ffmpeg keeps an old mode
+    with tempfile.TemporaryDirectory(prefix="hermes-remind-") as work:
+        said, mp3 = Path(work) / "text.txt", Path(work) / "voice.mp3"
+        said.write_text(text, encoding="utf-8")
+        # --file, not --text: a process argument is visible to every user on the box.
+        subprocess.run(
+            [py, "-m", "edge_tts", "--voice", DEFAULT_VOICE, "--file", str(said),
+             "--write-media", str(mp3)],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp3),
+             "-c:a", "libopus", "-b:a", "48k", str(ogg)],
+            check=True, capture_output=True,
+        )
     return str(ogg)
 
 
@@ -480,12 +494,22 @@ def cmd_new(args) -> None:
     conn = db()
     conn.execute(
         "INSERT INTO reminders (id, text, at, mirror, voice, status, created_at)"
-        " VALUES (?,?,?,?,?,'pending',?)",
+        " VALUES (?,?,?,?,?,'unscheduled',?)",  # pending only once the job exists, as in schedule()
         (rid, args.text, at.isoformat(), args.mirror, 1 if args.voice else 0, now().isoformat()),
     )
     conn.commit()
 
     out = {"id": rid, "at": at.isoformat(), "text": args.text, "mirror": args.mirror, "warnings": []}
+
+    # The alarm before the Google copy: a call that hangs or is killed costs the copy, not the ring.
+    try:
+        job = create_job(rid, args.text, at, args.deliver)
+        mark_scheduled(conn, rid, job)
+        out["job"] = job or "(non trovato in jobs.json)"
+    except Exception as exc:
+        conn.execute("UPDATE reminders SET note=? WHERE id=?", (str(exc)[:300], rid))
+        conn.commit()
+        out["error"] = f"cron: {exc}"
 
     if args.mirror == "calendar":
         try:
@@ -501,24 +525,14 @@ def cmd_new(args) -> None:
             out["task"] = task_id
         except Exception as exc:
             out["warnings"].append(f"task: {exc}")
-    conn.commit()  # cron takes seconds: holding the write lock made other reminders fail to fire
-
-    try:
-        job = create_job(rid, args.text, at, args.deliver)
-        conn.execute("UPDATE reminders SET job_id=? WHERE id=?", (job, rid))
-        out["job"] = job or "(non trovato in jobs.json)"
-    except Exception as exc:
-        conn.execute("UPDATE reminders SET status='unscheduled', note=? WHERE id=?", (str(exc)[:300], rid))
-        conn.commit()
-        out["error"] = f"cron: {exc}"
-    conn.commit()
+    conn.commit()  # prune calls cron, which takes seconds: other reminders must be able to fire
     prune(conn)
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
         print(f"{human_when(at)} — {args.text}")
         for warning in out["warnings"]:
-            print(human_warning(warning))
+            print(human_warning(warning, rings="error" not in out))
         if "error" in out:
             print("Errore: il promemoria non è programmato (rilancia con --json per il dettaglio)")
     if "error" in out:
@@ -532,8 +546,10 @@ def cmd_fire(args) -> None:
         return  # silent: nothing to deliver
     at = parse_instant(row["at"]).astimezone()  # the stored offset is wrong after a DST change
     delta = now() - at
-    if row["status"] == "unscheduled" and delta < timedelta(0):
-        return  # the old job of a failed snooze: too early for the new time
+    # Too early means the old job of a failed snooze. A minute of slack, because a new job can
+    # ring before its row turns pending, and a one-shot job that finds silence never comes back.
+    if row["status"] == "unscheduled" and delta < -timedelta(minutes=1):
+        return
     label = at.strftime("%H:%M")
     if delta > timedelta(hours=STALE_HOURS):
         conn.execute("UPDATE reminders SET status='missed', fired_at=? WHERE id=?",
@@ -558,7 +574,7 @@ def cmd_fire(args) -> None:
 
 def cmd_list(args) -> None:
     conn = db()
-    where = "" if args.all else "WHERE status IN ('pending','fired')"
+    where = "" if args.all else "WHERE status IN ('pending','fired','unscheduled')"
     rows = conn.execute(f"SELECT * FROM reminders {where} ORDER BY at").fetchall()
     if not rows:
         print("nessun promemoria")
@@ -567,7 +583,8 @@ def cmd_list(args) -> None:
         mark = {"pending": "·", "fired": "✓", "done": "✓✓", "missed": "!", "snoozed": "»",
                 "cancelled": "x", "unscheduled": "?"}.get(r["status"], "?")
         at = parse_instant(r["at"]).astimezone().isoformat()[:16]
-        print(f"{mark} {r['id']}  {at}  {r['text'][:60]}  [{r['status']}, {r['mirror']}]")
+        silent = "  NON SUONA: hermes-remind reconcile" if r["status"] == "unscheduled" else ""
+        print(f"{mark} {r['id']}  {at}  {r['text'][:60]}  [{r['status']}, {r['mirror']}]{silent}")
 
 
 def close(conn: sqlite3.Connection, row: dict, status: str) -> None:
