@@ -28,14 +28,20 @@ gateway_anon_mb() {
 }
 
 # --- doctor.sh: failures and warnings only
-DOC="$(bash /opt/hermes-vps/scripts/doctor.sh 2>&1 || true)"
+DOC="$(bash /opt/hermes-vps/scripts/doctor.sh 2>&1)"
+DOC_RC=$?
+# A doctor that did not run prints no FAIL either: only its verdict line proves it finished.
+case "$DOC_RC:$(printf '%s\n' "$DOC" | tail -n 1)" in
+  0:'All clear '*|1:*' check(s) FAILED.') DOC_RAN=1 ;;
+  *) DOC_RAN=0; add "doctor: non eseguito (codice $DOC_RC)"; fail=$((fail+1)) ;;
+esac
 FAILS="$(printf '%s\n' "$DOC" | grep -E '^\s+(FAIL|WARN)' || true)"
 if [ -n "$FAILS" ]; then
   add "doctor:"
   while IFS= read -r l; do add "  $l"; done <<< "$FAILS"
-  fail=$(printf '%s\n' "$FAILS" | grep -c 'FAIL' || true)
-  warn=$(printf '%s\n' "$FAILS" | grep -c 'WARN' || true)
-else
+  fail=$((fail + $(printf '%s\n' "$FAILS" | grep -c 'FAIL' || true)))
+  warn=$((warn + $(printf '%s\n' "$FAILS" | grep -c 'WARN' || true)))
+elif [ "$DOC_RAN" -eq 1 ]; then
   add "doctor: tutto ok"
 fi
 
@@ -90,7 +96,7 @@ add "memoria: ${MEM} MB disponibili"
 
 RSS="$(gateway_anon_mb)"
 case "$RSS" in
-  ''|*[!0-9]*) add "gateway: non leggibile" ;;
+  ''|*[!0-9]*) add "gateway: non leggibile"; warn=$((warn+1)) ;;
   *) add "gateway: ${RSS} MB" ; [ "$RSS" -ge 700 ] && warn=$((warn+1)) && add "  ^ sopra i 700 MB" ;;
 esac
 UP="$(as_agent 'systemctl --user show hermes-gateway -p ActiveState --value' 2>/dev/null)"
