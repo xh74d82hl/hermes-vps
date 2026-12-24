@@ -9,6 +9,7 @@ A self-hosted **Hermes Agent** on a Debian VPS, reachable through Telegram. This
 holds the install and operations scripts; the agent's data lives outside it, on the box.
 
 Open work lives in `TODO.md` (read it at session start, update it at session end).
+Closed work goes to `BACKLOG.md`: one line per item, under dated headings.
 
 - VPS: SSH alias `agent` (logs in as the admin user), agent user `hermes` (no sudo, no docker).
 - Deployed copy of this repo: `/opt/hermes-vps` (git clone, pulls as the admin user).
