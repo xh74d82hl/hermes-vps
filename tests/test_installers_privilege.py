@@ -68,6 +68,18 @@ class Voice(unittest.TestCase):
         self.assertNotIn("uv-0.9.9/uv as", ran)
 
 
+class HermesPython(unittest.TestCase):
+    def test_the_hint_names_one_uv_the_newest(self):
+        box = Box(self)
+        for version in ("0.9.9", "0.10.1"):
+            box.script(box.dir / f".hermes/tools/uv-{version}/uv", "")
+        done = box.run("examples/hermes-python")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f"with {box.dir}/.hermes/tools/uv-0.10.1/uv pip install", done.stderr)
+        self.assertNotIn("uv-0.9.9", done.stderr)
+        self.assertNotIn("*", done.stderr)
+
+
 class VoiceWithoutHermes(unittest.TestCase):
     def test_says_what_is_missing(self):
         box = Box(self)
