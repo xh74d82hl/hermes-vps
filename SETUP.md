@@ -473,7 +473,7 @@ hermes cron create "15 7 * * *" \
 
 # Monday: classify the new merchants, then reconcile, review, report
 hermes cron create "0 8 * * 1" \
-  "Classifica i nuovi esercenti con finance-ledger enrich --limit 15 e classify-batch, poi esegui sempre finance-ledger reconcile, review e report. Chiudi con tre righe: quanti aperti, quanto non classificato, esito della riconciliazione." \
+  "Esegui finance-ledger literals, poi classifica i nuovi esercenti con finance-ledger enrich --limit 15 e classify-batch, poi esegui sempre finance-ledger reconcile, review e report. Chiudi con tre righe: quanti aperti, quanto non classificato, esito della riconciliazione." \
   --name finance-weekly --skill finance --deliver telegram
 
 # 1st of the month: recurring charges and anomalies. No model: the script's output is the message,
